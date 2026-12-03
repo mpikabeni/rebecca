@@ -250,3 +250,22 @@ puis dans `.env` : `LOCAL_BOT_API_URL=http://127.0.0.1:8081` (le bot doit pouvoi
 | `ZoneInfoNotFoundError` (Windows) | `pip install tzdata` |
 
 Logs : `logs/bot.log` (rotation automatique).
+
+
+## Surveillance Nyaa — Tsundere-Raws
+
+Le bot surveille le flux RSS public de Nyaa pour les fiches dont le titre contient `Tsundere-Raws`. Les nouvelles fiches sont envoyées en notification privée aux identifiants de `ADMIN_IDS`. Au premier lancement, le suivi mémorise les éléments déjà présents sans envoyer une rafale de notifications.
+
+**Limite importante :** ce module ne télécharge aucun torrent, magnet link ou fichier vidéo. Il sert uniquement à repérer les fiches et à afficher leur titre, date et lien vers la page Nyaa. Vérifie les droits avant toute utilisation d'un contenu.
+
+## Préparer une vidéo locale autorisée
+
+Le script `scripts/prepare_media.py` convertit une vidéo locale en MP4 H.264/AAC, peut intégrer un sous-titre SRT/ASS et créer une miniature. Il nécessite FFmpeg et ffprobe installés.
+
+Exemple :
+
+```bash
+python scripts/prepare_media.py "episode.mkv" --subtitle "episode.fr.srt" --output "episode.mp4" --thumbnail "thumbnail.jpg"
+```
+
+Utilise uniquement des fichiers que tu possèdes ou que tu es autorisé à redistribuer. L'envoi Telegram des fichiers reste géré par le module de publication de fichiers existant.
