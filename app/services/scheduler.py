@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import Settings
 from app.database import repositories as repo
 from app.services.publisher import Publisher
+from app.services.nyaa_monitor import NyaaTsundereMonitor
 from app.utils import parse_hours
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,7 @@ class BotScheduler:
         self._sf = session_factory
         self._settings = settings
         self._scheduler = AsyncIOScheduler(timezone=settings.timezone)
+        self._nyaa = NyaaTsundereMonitor(publisher.bot, session_factory, settings.super_admin_ids)
 
     async def start(self) -> None:
         self._scheduler.add_job(
@@ -33,6 +35,13 @@ class BotScheduler:
             id="detect", name="Détection des nouveautés",
             max_instances=1, coalesce=True, misfire_grace_time=300,
             next_run_time=datetime.now(self._settings.tz) + timedelta(seconds=20),
+        )
+        self._scheduler.add_job(
+            self._nyaa_job,
+            IntervalTrigger(minutes=self._settings.poll_interval_minutes),
+            id="nyaa_tsundere_monitor", name="Surveillance RSS Tsundere-Raws (métadonnées)",
+            max_instances=1, coalesce=True, misfire_grace_time=300,
+            next_run_time=datetime.now(self._settings.tz) + timedelta(seconds=35),
         )
         await self.reload_slots()
         self._scheduler.start()
@@ -56,9 +65,20 @@ class BotScheduler:
         logger.info("Créneaux de publication : %s", ", ".join(hours) or "aucun")
         return hours
 
+    async def _nyaa_job(self) -> None:
+        try:
+            count = await self._nyaa.check()
+            if count:
+                logger.info("%d nouvelle(s) fiche(s) Tsundere-Raws détectée(s)", count)
+        except Exception:  # noqa: BLE001
+            logger.exception("Erreur de surveillance RSS Tsundere-Raws")
+
     def shutdown(self) -> None:
         if self._scheduler.running:
             self._scheduler.shutdown(wait=False)
+
+    async def close(self) -> None:
+        await self._nyaa.close()
 
     async def _detect_job(self) -> None:
         try:
