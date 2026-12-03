@@ -1,0 +1,26 @@
+# Blueprint Render : « New + > Blueprint » (ou crée le service à la main avec les mêmes valeurs).
+# Un bot Telegram en polling n'écoute aucun port : c'est un BACKGROUND WORKER, pas un Web Service.
+services:
+  - type: worker
+    name: anime-auto-publisher
+    runtime: python
+    plan: starter            # les workers n'ont pas d'offre gratuite
+    region: frankfurt        # choisis la même zone que ta base Neon
+    buildCommand: pip install -r requirements.txt
+    startCommand: python run.py
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: BOT_TOKEN
+        sync: false          # à saisir dans le tableau de bord Render (jamais dans Git)
+      - key: ADMIN_IDS
+        sync: false
+      - key: DATABASE_URL
+        sync: false          # URL Neon (connexion directe)
+      - key: TIMEZONE
+        value: Europe/Paris
+      - key: POLL_INTERVAL_MINUTES
+        value: "15"
+      - key: LOG_LEVEL
+        value: INFO
