@@ -89,6 +89,7 @@ async def main() -> None:
     finally:
         log.info("Arrêt en cours…")
         scheduler.shutdown()
+        await scheduler.close()
         await publisher.close()
         await bot.session.close()
         await engine.dispose()
