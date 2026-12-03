@@ -4,7 +4,7 @@ import os
 
 from aiohttp import web
 
-from app.main import main[cite: 2]
+from app.main import main
 
 
 async def _healthcheck(request: web.Request) -> web.Response:
@@ -28,7 +28,7 @@ async def _start_http_server() -> web.AppRunner:
 async def _runner() -> None:
     http_runner = await _start_http_server()
     try:
-        await main()[cite: 2]
+        await main()
     finally:
         await http_runner.cleanup()
 
