@@ -165,3 +165,16 @@ class ApiSource(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     priority: Mapped[int] = mapped_column(Integer, default=100)  # plus petit = prioritaire
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class NyaaRelease(Base):
+    """Fiche RSS Nyaa déjà signalée (métadonnées seulement, sans fichier torrent)."""
+    __tablename__ = "nyaa_releases"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    guid: Mapped[str] = mapped_column(String(1024), unique=True, index=True)
+    title: Mapped[str] = mapped_column(String(500))
+    page_url: Mapped[str] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
