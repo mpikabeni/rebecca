@@ -74,7 +74,7 @@ def channel_text(ch: Channel) -> str:
     return (
         f"📢 <b>{esc(ch.title)}</b>  {esc(ch.tag or '')}\n"
         f"• Statut : {'✅ actif' if ch.active else '⏸ en pause'}\n"
-        f"• Envoi des fichiers : {'🎬 vidéo' if ch.send_mode == 'video' else '📄 fichier'}\n"
+        f"• Envoi des fichiers : {'🎬 vidéo' if ch.send_mode == 'video' else '📄 fichier' if ch.send_mode == 'document' else '🎬 vidéo + 📄 fichier'}\n"
         f"• Miniature : {'🖼 définie' if ch.thumbnail else 'aucune'}\n"
         f"• Langue par défaut : {ch.default_lang or 'auto (omise si inconnue)'}\n"
         f"• Genres des annonces auto : {esc(genres)}\n"
@@ -101,9 +101,9 @@ async def _render(target: CallbackQuery | Message, ch: Channel) -> None:
 
 async def _render_list(target: CallbackQuery | Message, session: AsyncSession, user_id: int) -> None:
     channels = await repo.list_user_channels(session, user_id)
-    text = "📢 <b>Mes chaînes</b>\n\n" + (
+    text = "📢 <b>Mes canaux et groupes</b>\n\n" + (
         "Choisis une chaîne pour la personnaliser." if channels else
-        "Tu n'as pas encore de chaîne. Ajoute la tienne : le bot doit en être <b>administrateur</b>."
+        "Tu n'as pas encore de canal ou groupe. Ajoute-le : le bot doit pouvoir y publier."
     )
     markup = kb.user_channels_menu(channels)
     if isinstance(target, CallbackQuery):
@@ -142,8 +142,8 @@ async def cb_add(cb: CallbackQuery, session: AsyncSession, state: FSMContext, se
     await cb.answer()
     await state.set_state(UserAddChannel.chat)
     await cb.message.answer(
-        "➕ <b>Ajouter ta chaîne</b>\n\n1. Ajoute ce bot comme <b>administrateur</b> de ta chaîne "
-        "(droit « Publier des messages »).\n2. Envoie ici <code>@nom_de_ta_chaine</code>, son ID "
+        "➕ <b>Ajouter un canal ou groupe</b>\n\n1. Ajoute ce bot avec les droits de publication "
+        "dans ton canal ou groupe.\n2. Envoie ici <code>@nom</code>, son ID "
         "<code>-100…</code> ou <b>transfère-moi un message</b> de la chaîne.\n\n/cancel pour annuler."
     )
 
@@ -165,7 +165,7 @@ async def add_chat(message: Message, state: FSMContext, session: AsyncSession, b
         raw = message.text.strip()
         ident = int(raw) if raw.lstrip("-").isdigit() else (raw if raw.startswith("@") else f"@{raw}")
     if ident is None:
-        await message.answer("❌ Envoie un @nom, un ID numérique ou un message transféré de ta chaîne.")
+        await message.answer("❌ Envoie un @nom, un ID numérique ou un message transféré du canal/groupe.")
         return
     if await repo.count_user_channels(session, user_id) >= settings.max_channels_per_user:
         await state.clear()
@@ -243,11 +243,11 @@ async def cb_toggle(cb: CallbackQuery, session: AsyncSession) -> None:
 async def cb_mode(cb: CallbackQuery, session: AsyncSession) -> None:
     ch = await _owned(session, _id(cb.data), cb.from_user.id)
     mode = (cb.data or "").split(":")[-1]
-    if ch is None or mode not in ("video", "document"):
+    if ch is None or mode not in ("video", "document", "both"):
         await cb.answer()
         return
     ch.send_mode = mode
-    await cb.answer("Mode : vidéo" if mode == "video" else "Mode : fichier")
+    await cb.answer({"video": "Mode : vidéo", "document": "Mode : fichier", "both": "Mode : vidéo + fichier"}[mode])
     await _render(cb, ch)
 
 
@@ -552,7 +552,7 @@ async def _confirmation_text(ch: Channel, data: dict, settings: Settings) -> str
         f"Chaîne : {esc(ch.title)}",
         f"Légende : <b>{esc(label)}</b>",
         f"Fichier : <code>{esc(safe_filename(label) + info.ext)}</code>",
-        f"Envoi : {'🎬 vidéo' if ch.send_mode == 'video' else '📄 fichier'} · miniature : {'oui' if ch.thumbnail else 'non'}",
+        f"Envoi : {'🎬 vidéo' if ch.send_mode == 'video' else '📄 fichier' if ch.send_mode == 'document' else '🎬 vidéo + fichier'} · miniature : {'oui' if ch.thumbnail else 'non'}",
     ]
     if not can_customize(info, bool(settings.local_bot_api_url)):
         lines.append("\n⚠️ Fichier > 20 Mo : envoyé tel quel (nom et miniature d'origine), seule la légende est personnalisée.")
@@ -597,7 +597,7 @@ async def send_go(cb: CallbackQuery, state: FSMContext, session: AsyncSession, b
     await _edit(cb, "⏳ Envoi en cours… (les gros fichiers peuvent prendre un moment)", None)
     ctx = build_context(tag=ch.tag, title=data["title"], ep=data["episode"], season=data["season"], lang=data.get("lang"))
     try:
-        message, filename, customized = await send_file(
+        sent_items = await send_file(
             bot, ch, FileInfo(**data["file"]), ctx, local_api=bool(settings.local_bot_api_url)
         )
     except TelegramForbiddenError:
@@ -612,8 +612,9 @@ async def send_go(cb: CallbackQuery, state: FSMContext, session: AsyncSession, b
         await _edit(cb, "❌ Erreur inattendue pendant l'envoi. Consulte les logs.", None)
         return
     anime = await repo.find_or_create_manual_anime(session, data["title"])
-    await repo.add_file_publication(session, anime.id, ch.id, message.message_id, filename)
-    logger.info("Fichier publié : %s -> %s (user %s)", filename, ch.chat_id, cb.from_user.id)
-    note = "" if customized else "\nℹ️ Envoyé tel quel (re-téléversement impossible : fichier trop gros pour le mode actuel ou disque plein) : nom et miniature d'origine."
-    await _edit(cb, f"✅ Publié dans <b>{esc(ch.title)}</b> : <code>{esc(filename)}</code>{note}",
+    for message, filename, customized in sent_items:
+        await repo.add_file_publication(session, anime.id, ch.id, message.message_id, filename)
+    logger.info("Fichier(s) publié(s) : %s -> %s (user %s)", data["title"], ch.chat_id, cb.from_user.id)
+    note = "" if all(item[2] for item in sent_items) else "\nℹ️ Un envoi a été fait sans personnalisation (taille ou espace disque)."
+    await _edit(cb, f"✅ {len(sent_items)} envoi(s) publié(s) dans <b>{esc(ch.title)}</b> : <code>{esc(sent_items[0][1])}</code>{note}",
                 kb.markup([[kb.btn("⬅️ Mes chaînes", "ch:list")]]))
