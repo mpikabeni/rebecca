@@ -37,16 +37,9 @@ class BotScheduler:
             next_run_time=datetime.now(self._settings.tz) + timedelta(seconds=20),
         )
         self._scheduler.add_job(
-            self._weekly_schedule_job,
-            IntervalTrigger(hours=6),
-            id="weekly_schedule", name="Actualisation du planning 7 jours (AniList)",
-            max_instances=1, coalesce=True, misfire_grace_time=1800,
-            next_run_time=datetime.now(self._settings.tz) + timedelta(seconds=25),
-        )
-        self._scheduler.add_job(
             self._nyaa_job,
             IntervalTrigger(minutes=self._settings.poll_interval_minutes),
-            id="nyaa_sources_monitor", name="Surveillance RSS Tsundere-Raws + Erai-Raws (métadonnées)",
+            id="nyaa_tsundere_monitor", name="Surveillance RSS Tsundere-Raws (métadonnées)",
             max_instances=1, coalesce=True, misfire_grace_time=300,
             next_run_time=datetime.now(self._settings.tz) + timedelta(seconds=35),
         )
@@ -76,16 +69,9 @@ class BotScheduler:
         try:
             count = await self._nyaa.check()
             if count:
-                logger.info("%d nouvelle(s) fiche(s) Nyaa détectée(s) (Tsundere-Raws / Erai-Raws)", count)
+                logger.info("%d nouvelle(s) fiche(s) Tsundere-Raws détectée(s)", count)
         except Exception:  # noqa: BLE001
-            logger.exception("Erreur de surveillance RSS Nyaa")
-
-    async def _weekly_schedule_job(self) -> None:
-        try:
-            count = await self._publisher.refresh_weekly_schedule()
-            logger.info("Planning hebdomadaire actualisé (%d nouveaux épisodes)", count)
-        except Exception:  # noqa: BLE001
-            logger.exception("Erreur d'actualisation du planning hebdomadaire")
+            logger.exception("Erreur de surveillance RSS Tsundere-Raws")
 
     def shutdown(self) -> None:
         if self._scheduler.running:

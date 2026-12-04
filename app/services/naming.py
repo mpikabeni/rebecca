@@ -11,7 +11,9 @@ Seules ces variables sont interprétées (aucune évaluation de code).
 """
 from __future__ import annotations
 
+import os
 import re
+from dataclasses import dataclass
 
 ALLOWED_VARS = ("tag", "title", "title_en", "ep", "ep2", "season", "season2", "lang", "year")
 VARS_HELP = (
@@ -84,3 +86,72 @@ def safe_filename(name: str) -> str:
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" .")
     return cleaned[:180]
+
+
+# ----------------------------------------------------------------------------
+# Détection automatique depuis le nom d'un fichier (« [Groupe] Titre - 05 VOSTFR [1080p].mkv »)
+# ----------------------------------------------------------------------------
+@dataclass
+class ReleaseGuess:
+    title: str | None = None
+    season: int | None = None
+    episode: int | None = None
+    lang: str | None = None
+
+
+_VIDEO_EXT = (".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ogv", ".ts", ".flv")
+_NOISE = re.compile(
+    r"\b(?:\d{3,4}p|\d{3,4}x\d{3,4}|x26[45]|h\.?26[45]|hevc|avc|web[-\s]?dl|web[-\s]?rip|bd[-\s]?rip|"
+    r"blu[-\s]?ray|aac\d*|flac|dts|ac3|10[-\s]?bits?|multi|vostfr|vff?|french|raws?)\b", re.I)
+_EP_PATTERNS = (
+    re.compile(r"\bS(\d{1,2})\s*E(\d{1,4})\b", re.I),   # S01E05
+    re.compile(r"\b(\d{1,2})x(\d{1,3})\b"),              # 1x05
+    re.compile(r"\b(?:ep(?:isode)?|e)\.?\s*(\d{1,4})\b", re.I),  # EP05, E05, Episode 5
+    re.compile(r"\s-\s(\d{1,4})(?:v\d)?\b"),             # « Titre - 05 »
+)
+_SEASON_TOKEN = re.compile(r"\bS(\d{1,2})\b")
+
+
+def parse_release_name(filename: str | None) -> ReleaseGuess:
+    """Devine titre / saison / épisode / langue depuis un nom de fichier. Rien n'est inventé : champs absents = None."""
+    if not filename:
+        return ReleaseGuess()
+    name = os.path.basename(filename)
+    base, ext = os.path.splitext(name)
+    if ext.lower() not in _VIDEO_EXT:
+        base = name
+    lang = None
+    if re.search(r"(?<![A-Za-z])VOSTFR(?![A-Za-z])", base, re.I):
+        lang = "VOSTFR"
+    elif re.search(r"(?<![A-Za-z])VFF?(?![A-Za-z])", base, re.I):
+        lang = "VF"
+    text = base.replace("_", " ")
+    if " " not in text:
+        text = text.replace(".", " ")
+    text = re.sub(r"[\[\(][^\]\)]*[\]\)]", " ", text)
+    text = re.sub(r"\s{2,}", " ", text).strip()
+
+    season = episode = None
+    cut = len(text)
+    for pattern in _EP_PATTERNS:
+        match = pattern.search(text)
+        if not match:
+            continue
+        if len(match.groups()) == 2:
+            season, episode = int(match.group(1)), int(match.group(2))
+        else:
+            episode = int(match.group(1))
+        cut = match.start()
+        break
+    title_part = text[:cut]
+    token = _SEASON_TOKEN.search(title_part)
+    if token and season is None:
+        season = int(token.group(1))
+        title_part = _SEASON_TOKEN.sub(" ", title_part)
+    title = _NOISE.sub(" ", title_part)
+    title = re.sub(r"\s{2,}", " ", title).strip(" -–_.,")
+    if episode is not None and not 0 < episode < 10_000:
+        episode = None
+    if season is not None and not 0 < season < 100:
+        season = None
+    return ReleaseGuess(title=title or None, season=season, episode=episode, lang=lang)

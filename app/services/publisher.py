@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-import re
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -14,7 +13,6 @@ from aiogram.exceptions import (
     TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter,
 )
 from aiogram.types import InlineKeyboardMarkup, LinkPreviewOptions, Message
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -22,7 +20,7 @@ from app.bot.formatter import build_notification, build_post
 from app.bot.keyboards import info_keyboard, post_keyboard
 from app.config import Settings
 from app.database import repositories as repo
-from app.database.models import Anime, Channel, Episode, NyaaRelease, Publication
+from app.database.models import Anime, Channel, Episode, Publication
 from app.services.aggregator import MetadataAggregator
 from app.services.naming import build_context, guess_season, render_template
 from app.services.schemas import AnimeData
@@ -204,23 +202,6 @@ class Publisher:
             await session.commit()
         return new_episode_count, new_anime_count
 
-    async def refresh_weekly_schedule(self) -> int:
-        """Met en cache les épisodes annoncés pour les 7 prochains jours (horaires officiels AniList)."""
-        now = datetime.now(timezone.utc)
-        async with self.sf() as session:
-            aggregator = await self.make_aggregator(session)
-        items = await aggregator.fetch_schedule(now, now + timedelta(days=7), min_popularity=0)
-        cache: dict[object, Anime] = {}
-        stored = 0
-        async with self.sf() as session:
-            for item in items:
-                anime, _ = await self._store(session, aggregator, item.anime, cache)
-                _, created = await repo.get_or_create_episode(session, anime.id, item.number, item.air_date)
-                stored += int(created)
-            await session.commit()
-        logger.info("Planning hebdomadaire actualisé : %d nouvel(aux) épisode(s)", stored)
-        return stored
-
     async def _store(
         self, session: AsyncSession, aggregator: MetadataAggregator, data: AnimeData, cache: dict[object, Anime]
     ) -> tuple[Anime, bool]:
@@ -278,9 +259,7 @@ class Publisher:
             remaining = max_per_run
             blocked = False
 
-            # Les destinations personnelles reçoivent uniquement les anime/épisodes
-            # explicitement sélectionnés dans leur planning ; pas de flux global de nouveaux anime.
-            if do_new and channel.owner_id is None:
+            if do_new:
                 async with self.sf() as session:
                     animes = await repo.pending_new_animes(session, channel.id, since_date, genres, remaining)
                 for anime in animes:
@@ -301,23 +280,9 @@ class Publisher:
             # Requête APRÈS les annonces : l'épisode 1 d'un anime annoncé n'est pas republié
             async with self.sf() as session:
                 episodes = await repo.pending_episodes(session, channel.id, since, genres, remaining)
-                if channel.owner_id is not None:
-                    preferences = await repo.list_channel_preferences(session, channel.id)
-                    release_rows = (await session.execute(
-                        select(NyaaRelease).where(
-                            NyaaRelease.published_at >= now - timedelta(days=7),
-                            NyaaRelease.language.in_(["VF", "VOSTFR"]),
-                        )
-                    )).scalars().all()
-                else:
-                    preferences, release_rows = set(), []
             for episode in episodes:
                 if remaining <= 0:
                     break
-                if channel.owner_id is not None:
-                    matched_language = self._match_release_language(episode.anime, episode.number, release_rows)
-                    if not matched_language or (episode.anime_id, matched_language) not in preferences:
-                        continue
                 ok, reason = await self._safe_post(channel, episode.anime, episode, "episode")
                 if ok:
                     remaining -= 1
@@ -327,27 +292,6 @@ class Publisher:
                 elif reason == "forbidden":
                     break
         return total
-
-    @staticmethod
-    def _match_release_language(anime: Anime, episode_number: int, releases: list[NyaaRelease]) -> str | None:
-        """Associe prudemment une fiche Nyaa à un anime/épisode à partir du titre explicite."""
-        candidates = [anime.title, anime.title_english]
-        normalized = [re.sub(r"[^a-z0-9]", "", (value or "").lower()) for value in candidates]
-        normalized = [value for value in normalized if len(value) >= 4]
-        if not normalized:
-            return None
-        ep_patterns = (
-            re.compile(rf"\b(?:ep|episode|e)\s*0*{episode_number}\b", re.I),
-            re.compile(rf"[\s\-\[]0*{episode_number}(?:v\d+)?(?:[\s\].]|$)", re.I),
-        )
-        for release in releases:
-            title = release.title.lower()
-            compact = re.sub(r"[^a-z0-9]", "", title)
-            if not any(name in compact for name in normalized):
-                continue
-            if any(pattern.search(title) for pattern in ep_patterns):
-                return release.language if release.language in {"VF", "VOSTFR"} else None
-        return None
 
     async def _safe_post(
         self, channel: Channel, anime: Anime, episode: Episode | None, kind: str
