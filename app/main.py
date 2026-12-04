@@ -11,9 +11,9 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.exceptions import TelegramUnauthorizedError
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import ErrorEvent
+from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, ErrorEvent
 
-from app.bot.handlers import access, admin, callbacks, channels, planning, user
+from app.bot.handlers import access, admin, callbacks, channels, user
 from app.bot.middlewares import AccessMiddleware, DbSessionMiddleware, UserTrackingMiddleware
 from app.config import ConfigError, load_settings
 from app.database import repositories as repo
@@ -21,6 +21,41 @@ from app.database.session import create_engine_and_factory, init_db
 from app.logger import setup_logging
 from app.services.publisher import Publisher
 from app.services.scheduler import BotScheduler
+
+
+USER_COMMANDS = [
+    BotCommand(command="start", description="Démarrer"),
+    BotCommand(command="search", description="Chercher un anime"),
+    BotCommand(command="latest", description="Dernières publications"),
+    BotCommand(command="mysubs", description="Mes abonnements"),
+    BotCommand(command="notifications", description="Annonces des nouveaux animes"),
+    BotCommand(command="stop", description="Arrêter toutes mes notifications"),
+    BotCommand(command="status", description="Mon compte"),
+    BotCommand(command="mychannels", description="Gérer ma chaîne"),
+    BotCommand(command="send", description="Envoyer un fichier dans ma chaîne"),
+    BotCommand(command="fetch", description="Envoyer une vidéo depuis un lien autorisé"),
+    BotCommand(command="cancel", description="Annuler l'action en cours"),
+    BotCommand(command="help", description="Aide"),
+]
+ADMIN_COMMANDS = USER_COMMANDS + [
+    BotCommand(command="admin", description="Panneau administrateur"),
+    BotCommand(command="stats", description="Statistiques"),
+    BotCommand(command="settings", description="Réglages numériques"),
+]
+
+
+async def register_commands(bot: Bot, admin_ids: list[int]) -> None:
+    """Publie le menu « / » : commandes utilisateur pour tous, commandes admin pour les admins."""
+    log = logging.getLogger("app")
+    try:
+        await bot.set_my_commands(USER_COMMANDS, scope=BotCommandScopeDefault())
+        for admin_id in admin_ids:
+            try:
+                await bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=admin_id))
+            except Exception as exc:  # noqa: BLE001 — l'admin n'a peut-être jamais écrit au bot
+                log.info("Menu admin non défini pour %s : %s", admin_id, exc)
+    except Exception:  # noqa: BLE001
+        log.exception("Impossible de définir le menu des commandes")
 
 
 async def main() -> None:
@@ -62,6 +97,10 @@ async def main() -> None:
         sys.exit(1)
     log.info("Bot connecté : @%s", me.username)
 
+    async with session_factory() as db:
+        admin_ids = await repo.all_admin_ids(db, settings.super_admin_ids)
+    await register_commands(bot, admin_ids)
+
     publisher = Publisher(bot, session_factory, settings)
     scheduler = BotScheduler(publisher, session_factory, settings)
 
@@ -73,7 +112,6 @@ async def main() -> None:
     dp.include_router(access.admin_router)
     dp.include_router(admin.router)
     dp.include_router(channels.router)
-    dp.include_router(planning.router)
     dp.include_router(callbacks.router)
     dp.include_router(user.router)
 

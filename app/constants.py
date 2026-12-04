@@ -54,6 +54,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "new_anime_days": "7",          # un anime est « nouveau » pendant N jours
     "require_access": "1",          # accès au bot soumis à l'approbation d'un admin
     "allow_user_channels": "1",     # les utilisateurs peuvent ajouter leur propre chaîne
+    "allow_link_download": "0",     # envoi depuis un lien direct (domaines libres de droits) : désactivé par défaut
 }
 
 # Modèle de nom par défaut des chaînes utilisateurs, ex : [@AnimeGalleryFR] Frieren EP01 S1 VF
