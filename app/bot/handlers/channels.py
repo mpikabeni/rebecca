@@ -11,9 +11,10 @@ import logging
 from dataclasses import asdict
 
 from aiogram import Bot, F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,9 +25,11 @@ from app.constants import DEFAULT_NAME_TEMPLATE, GENRES, GENRES_FR
 from app.database import repositories as repo
 from app.database.models import Channel
 from app.bot.states import SendFile, SetTag, SetTemplate, SetThumbnail, UserAddChannel
-from app.services.filesender import FileInfo, can_customize, send_file
+from app.services import transcode
+from app.services.filesender import FileInfo, SendError, can_customize, send_file
+from app.services.linkfetch import LinkError, filename_from_url, validate_url
 from app.services.naming import (
-    VARS_HELP, build_context, render_template, safe_filename, validate_template,
+    VARS_HELP, build_context, guess_season, parse_release_name, render_template, safe_filename, validate_template,
 )
 from app.utils import as_bool
 
@@ -74,8 +77,9 @@ def channel_text(ch: Channel) -> str:
     return (
         f"📢 <b>{esc(ch.title)}</b>  {esc(ch.tag or '')}\n"
         f"• Statut : {'✅ actif' if ch.active else '⏸ en pause'}\n"
-        f"• Envoi des fichiers : {'🎬 vidéo' if ch.send_mode == 'video' else '📄 fichier' if ch.send_mode == 'document' else '🎬 vidéo + 📄 fichier'}\n"
+        f"• Envoi des fichiers : {'🎬 vidéo' if ch.send_mode == 'video' else '📄 fichier'}\n"
         f"• Miniature : {'🖼 définie' if ch.thumbnail else 'aucune'}\n"
+        f"• Conversion MP4 : {'✅ activée' if ch.convert_mp4 else '❌ désactivée'}\n"
         f"• Langue par défaut : {ch.default_lang or 'auto (omise si inconnue)'}\n"
         f"• Genres des annonces auto : {esc(genres)}\n"
         f"• Modèle : <code>{esc(ch.name_template or DEFAULT_NAME_TEMPLATE)}</code>\n\n"
@@ -101,9 +105,9 @@ async def _render(target: CallbackQuery | Message, ch: Channel) -> None:
 
 async def _render_list(target: CallbackQuery | Message, session: AsyncSession, user_id: int) -> None:
     channels = await repo.list_user_channels(session, user_id)
-    text = "📢 <b>Mes canaux et groupes</b>\n\n" + (
+    text = "📢 <b>Mes chaînes</b>\n\n" + (
         "Choisis une chaîne pour la personnaliser." if channels else
-        "Tu n'as pas encore de canal ou groupe. Ajoute-le : le bot doit pouvoir y publier."
+        "Tu n'as pas encore de chaîne. Ajoute la tienne : le bot doit en être <b>administrateur</b>."
     )
     markup = kb.user_channels_menu(channels)
     if isinstance(target, CallbackQuery):
@@ -124,6 +128,23 @@ async def cmd_mychannels(message: Message, session: AsyncSession, state: FSMCont
     await _render_list(message, session, message.from_user.id)
 
 
+@router.message(Command("send"))
+async def cmd_send(message: Message, session: AsyncSession, state: FSMContext, settings: Settings) -> None:
+    """Raccourci : choisir la chaîne puis envoyer un fichier / une vidéo."""
+    await state.clear()
+    if not await _allowed(session, message.from_user.id, settings):
+        await message.answer("⛔ L'ajout de chaînes personnelles est désactivé pour le moment.")
+        return
+    channels = await repo.list_user_channels(session, message.from_user.id)
+    if not channels:
+        await message.answer("Tu n'as pas encore de chaîne. Utilise /mychannels pour en ajouter une.")
+        return
+    await message.answer(
+        "📁 Dans quelle chaîne veux-tu envoyer ton fichier ?",
+        reply_markup=kb.markup([[kb.btn(f"📢 {c.title[:32]}", f"ch:send:{c.id}")] for c in channels]),
+    )
+
+
 @router.callback_query(F.data == "ch:list")
 async def cb_list(cb: CallbackQuery, session: AsyncSession, state: FSMContext) -> None:
     await cb.answer()
@@ -142,8 +163,8 @@ async def cb_add(cb: CallbackQuery, session: AsyncSession, state: FSMContext, se
     await cb.answer()
     await state.set_state(UserAddChannel.chat)
     await cb.message.answer(
-        "➕ <b>Ajouter un canal ou groupe</b>\n\n1. Ajoute ce bot avec les droits de publication "
-        "dans ton canal ou groupe.\n2. Envoie ici <code>@nom</code>, son ID "
+        "➕ <b>Ajouter ta chaîne</b>\n\n1. Ajoute ce bot comme <b>administrateur</b> de ta chaîne "
+        "(droit « Publier des messages »).\n2. Envoie ici <code>@nom_de_ta_chaine</code>, son ID "
         "<code>-100…</code> ou <b>transfère-moi un message</b> de la chaîne.\n\n/cancel pour annuler."
     )
 
@@ -156,6 +177,8 @@ async def cmd_cancel(message: Message, state: FSMContext) -> None:
 
 @router.message(UserAddChannel.chat)
 async def add_chat(message: Message, state: FSMContext, session: AsyncSession, bot: Bot, settings: Settings) -> None:
+    if message.text and message.text.startswith("/"):
+        raise SkipHandler  # laisse les autres commandes (/help, /mysubs…) fonctionner
     user_id = message.from_user.id
     ident: int | str | None = None
     origin = message.forward_origin
@@ -165,7 +188,7 @@ async def add_chat(message: Message, state: FSMContext, session: AsyncSession, b
         raw = message.text.strip()
         ident = int(raw) if raw.lstrip("-").isdigit() else (raw if raw.startswith("@") else f"@{raw}")
     if ident is None:
-        await message.answer("❌ Envoie un @nom, un ID numérique ou un message transféré du canal/groupe.")
+        await message.answer("❌ Envoie un @nom, un ID numérique ou un message transféré de ta chaîne.")
         return
     if await repo.count_user_channels(session, user_id) >= settings.max_channels_per_user:
         await state.clear()
@@ -195,8 +218,15 @@ async def add_chat(message: Message, state: FSMContext, session: AsyncSession, b
     except TelegramAPIError:
         await message.answer("❌ Le bot n'a pas accès à cette chaîne. Ajoute-le comme administrateur.")
         return
-    if bot_member.status not in ("creator", "administrator") or getattr(bot_member, "can_post_messages", None) is False:
-        await message.answer("❌ Le bot doit être administrateur avec le droit « Publier des messages ».")
+    if chat.type == "channel":
+        bot_ok = bot_member.status in ("creator", "administrator") and getattr(bot_member, "can_post_messages", None) is not False
+    else:  # groupe / supergroupe : être membre suffit (sauf restriction d'envoi)
+        bot_ok = bot_member.status in ("creator", "administrator", "member") or (
+            bot_member.status == "restricted" and getattr(bot_member, "can_send_messages", False)
+        )
+    if not bot_ok:
+        await message.answer("❌ Le bot doit être administrateur (droit « Publier des messages ») d'une chaîne, "
+                             "ou membre autorisé à écrire dans un groupe.")
         return
     existing = await repo.get_channel_by_chat(session, chat.id)
     if existing is not None:
@@ -243,11 +273,11 @@ async def cb_toggle(cb: CallbackQuery, session: AsyncSession) -> None:
 async def cb_mode(cb: CallbackQuery, session: AsyncSession) -> None:
     ch = await _owned(session, _id(cb.data), cb.from_user.id)
     mode = (cb.data or "").split(":")[-1]
-    if ch is None or mode not in ("video", "document", "both"):
+    if ch is None or mode not in ("video", "document"):
         await cb.answer()
         return
     ch.send_mode = mode
-    await cb.answer({"video": "Mode : vidéo", "document": "Mode : fichier", "both": "Mode : vidéo + fichier"}[mode])
+    await cb.answer("Mode : vidéo" if mode == "video" else "Mode : fichier")
     await _render(cb, ch)
 
 
@@ -260,6 +290,20 @@ async def cb_lang(cb: CallbackQuery, session: AsyncSession) -> None:
         return
     ch.default_lang = code if code in ("VF", "VOSTFR") else None
     await cb.answer(f"Langue : {ch.default_lang or 'auto'}")
+    await _render(cb, ch)
+
+
+@router.callback_query(F.data.startswith("ch:cv:"))
+async def cb_convert(cb: CallbackQuery, session: AsyncSession) -> None:
+    ch = await _owned(session, _id(cb.data), cb.from_user.id)
+    if ch is None:
+        await cb.answer()
+        return
+    if not ch.convert_mp4 and not transcode.available():
+        await cb.answer("FFmpeg n'est pas installé sur le serveur (voir README).", show_alert=True)
+        return
+    ch.convert_mp4 = not ch.convert_mp4
+    await cb.answer("Conversion MP4 activée" if ch.convert_mp4 else "Conversion MP4 désactivée")
     await _render(cb, ch)
 
 
@@ -422,7 +466,7 @@ async def thumb_save(message: Message, state: FSMContext, session: AsyncSession,
 @router.message(SetThumbnail.photo)
 async def thumb_invalid(message: Message) -> None:
     if message.text and message.text.startswith("/"):
-        return
+        raise SkipHandler
     await message.answer("❌ Envoie une <b>photo</b> (pas un fichier). /cancel pour annuler.")
 
 
@@ -468,8 +512,89 @@ async def cb_genres_clear(cb: CallbackQuery, session: AsyncSession) -> None:
 
 
 # ============================================================================
-# 📁 Envoi d'un fichier / d'une vidéo (fournis par l'utilisateur)
+# 📁 Envoi d'un fichier / d'une vidéo / d'un lien direct (fournis par l'utilisateur)
 # ============================================================================
+LINK_DISABLED = "⛔ L'envoi depuis un lien est désactivé par l'administrateur."
+
+
+async def _link_enabled(session: AsyncSession) -> bool:
+    return as_bool(await repo.get_setting(session, "allow_link_download"))
+
+
+async def _reply(target: CallbackQuery | Message, text: str, markup=None) -> None:
+    if isinstance(target, CallbackQuery):
+        await target.message.answer(text, reply_markup=markup)  # type: ignore[union-attr]
+    else:
+        await target.answer(text, reply_markup=markup)
+
+
+async def _prefill(state: FSMContext, info: FileInfo) -> str | None:
+    """Pré-remplit titre / saison / épisode / langue depuis le nom du fichier (uniquement si l'épisode est reconnu)."""
+    guess = parse_release_name(info.name)
+    if guess.episode is None or not guess.title:
+        return None
+    data = await state.get_data()
+    batch = bool(data.get("batch"))
+    title = data.get("title") if batch and data.get("title") else guess.title[:120]
+    season = guess.season or (data.get("season") if batch else None) or guess_season(title)
+    update: dict = {"title": title, "season": season, "episode": guess.episode}
+    if guess.lang:
+        update.update(lang=guess.lang, lang_done=True)
+    await state.update_data(**update)
+    lang = f" {guess.lang}" if guess.lang else ""
+    return f"🔎 Détecté : <b>{esc(title)}</b> — S{season} EP{guess.episode:02d}{lang}\n(tu pourras corriger au récapitulatif)"
+
+
+async def _advance(target: CallbackQuery | Message, state: FSMContext, session: AsyncSession, settings: Settings) -> None:
+    """Pose la prochaine question manquante, ou affiche le récapitulatif."""
+    data = await state.get_data()
+    if not data.get("title"):
+        await state.set_state(SendFile.title)
+        await _reply(target, "📝 Envoie le <b>nom de l'anime</b> (ex : <code>Sousou no Frieren</code>).")
+        return
+    if data.get("season") is None:
+        await state.set_state(SendFile.season)
+        await _reply(target, "Numéro de <b>saison</b> (ex : <code>1</code>), ou <code>-</code> pour 1.")
+        return
+    if data.get("episode") is None:
+        await state.set_state(SendFile.episode)
+        await _reply(target, "Numéro d'<b>épisode</b> (ex : <code>1</code>).")
+        return
+    ch = await _owned(session, data.get("channel_id"), target.from_user.id)
+    if ch is None:
+        await state.clear()
+        await _reply(target, "❌ Chaîne introuvable. Recommence avec /send.")
+        return
+    if not data.get("lang_done"):
+        await state.set_state(SendFile.lang)
+        await _reply(target, "<b>Langue</b> de ce fichier :", kb.send_lang_menu(ch.default_lang))
+        return
+    await state.set_state(SendFile.confirm)
+    text = await _confirmation_text(ch, data, settings)
+    if isinstance(target, CallbackQuery):
+        await _edit(target, text, kb.send_confirm_menu())
+    else:
+        await target.answer(text, reply_markup=kb.send_confirm_menu())
+
+
+async def _start_send(message_or_cb: CallbackQuery | Message, state: FSMContext, ch: Channel, settings: Settings,
+                      session: AsyncSession) -> None:
+    await state.set_state(SendFile.file)
+    await state.update_data(channel_id=ch.id)
+    limit_note = "" if settings.local_bot_api_url else (
+        "\n⚠️ Au-delà de <b>20 Mo</b>, Telegram ne permet pas au bot de renommer le fichier ni de changer sa miniature "
+        "(la légende personnalisée reste appliquée). Un serveur Bot API local lève cette limite (voir README)."
+    )
+    link_note = ("\n🔗 Tu peux aussi coller un <b>lien direct https</b> d'un site autorisé (contenus libres de droits)."
+                 if await _link_enabled(session) else "")
+    await _reply(
+        message_or_cb,
+        f"📁 Envoie la <b>vidéo</b> ou le <b>fichier</b> à publier dans <b>{esc(ch.title)}</b>.\n"
+        "Le bot republie uniquement ce que tu lui envoies, et tu dois avoir le droit de le diffuser."
+        + link_note + limit_note + "\n/cancel pour annuler.",
+    )
+
+
 @router.callback_query(F.data.startswith("ch:send:"))
 async def cb_send(cb: CallbackQuery, session: AsyncSession, state: FSMContext, settings: Settings) -> None:
     ch = await _owned(session, _id(cb.data), cb.from_user.id)
@@ -477,48 +602,112 @@ async def cb_send(cb: CallbackQuery, session: AsyncSession, state: FSMContext, s
         await cb.answer()
         return
     await cb.answer()
-    await state.set_state(SendFile.file)
-    await state.update_data(channel_id=ch.id)
-    limit_note = "" if settings.local_bot_api_url else (
-        "\n⚠️ Au-delà de <b>20 Mo</b>, Telegram ne permet pas au bot de renommer le fichier ni de changer sa miniature "
-        "(la légende personnalisée reste appliquée). Un serveur Bot API local lève cette limite (voir README)."
-    )
-    await cb.message.answer(
-        f"📁 Envoie la <b>vidéo</b> ou le <b>fichier</b> à publier dans <b>{esc(ch.title)}</b>.\n"
-        "Le bot ne télécharge rien sur Internet : il republie uniquement ce que tu lui envoies, "
-        "et tu dois avoir le droit de le diffuser." + limit_note + "\n/cancel pour annuler."
-    )
+    await state.clear()
+    await _start_send(cb, state, ch, settings, session)
+
+
+async def _after_file(
+    target: CallbackQuery | Message, state: FSMContext, session: AsyncSession, settings: Settings, info: FileInfo
+) -> None:
+    await state.update_data(file=asdict(info))
+    note = await _prefill(state, info)
+    if note:
+        await _reply(target, note)
+    await _advance(target, state, session, settings)
 
 
 @router.message(SendFile.file, F.video | F.document)
-async def send_receive(message: Message, state: FSMContext) -> None:
+async def send_receive(message: Message, state: FSMContext, session: AsyncSession, settings: Settings) -> None:
     if message.video:
         v = message.video
         info = FileInfo(v.file_id, "video", v.file_size, v.file_name, v.mime_type, v.duration, v.width, v.height)
     else:
         d = message.document
         info = FileInfo(d.file_id, "document", d.file_size, d.file_name, d.mime_type)
-    await state.update_data(file=asdict(info))
-    await state.set_state(SendFile.title)
-    await message.answer("1/4 — Envoie le <b>nom de l'anime</b> (ex : <code>Sousou no Frieren</code>).")
+    await _after_file(message, state, session, settings, info)
+
+
+@router.message(SendFile.file, F.text.regexp(r"^https?://\S+$"))
+async def send_receive_link(message: Message, state: FSMContext, session: AsyncSession, settings: Settings) -> None:
+    if not await _link_enabled(session):
+        await message.answer(LINK_DISABLED)
+        return
+    try:
+        url = validate_url(message.text.strip(), settings.free_content_domains)
+    except LinkError as exc:
+        await message.answer(f"❌ {esc(str(exc))}")
+        return
+    info = FileInfo(file_id="", kind="video", name=filename_from_url(url), url=url)
+    await _after_file(message, state, session, settings, info)
 
 
 @router.message(SendFile.file)
 async def send_receive_invalid(message: Message) -> None:
     if message.text and message.text.startswith("/"):
+        raise SkipHandler
+    lowered = (message.text or "").lower()
+    if lowered.startswith("magnet:"):
+        await message.answer("❌ Les liens torrent / magnet ne sont pas pris en charge. Envoie directement ta vidéo.")
         return
-    await message.answer("❌ Envoie une vidéo ou un fichier (document). /cancel pour annuler.")
+    await message.answer("❌ Envoie une vidéo, un fichier (document) ou un lien direct https. /cancel pour annuler.")
+
+
+@router.message(Command("fetch"))
+async def cmd_fetch(message: Message, command: CommandObject, session: AsyncSession, state: FSMContext,
+                    settings: Settings) -> None:
+    """/fetch <lien direct> : envoie une vidéo depuis un site autorisé (contenus libres de droits)."""
+    await state.clear()
+    if not await _allowed(session, message.from_user.id, settings):
+        await message.answer("⛔ L'ajout de chaînes personnelles est désactivé pour le moment.")
+        return
+    if not await _link_enabled(session):
+        await message.answer(LINK_DISABLED)
+        return
+    raw = (command.args or "").strip()
+    if not raw:
+        await message.answer(
+            "Usage : <code>/fetch https://…/video.mp4</code>\nSites autorisés (contenus libres de droits) : "
+            + (", ".join(settings.free_content_domains) or "aucun")
+        )
+        return
+    try:
+        url = validate_url(raw, settings.free_content_domains)
+    except LinkError as exc:
+        await message.answer(f"❌ {esc(str(exc))}")
+        return
+    channels = await repo.list_user_channels(session, message.from_user.id)
+    if not channels:
+        await message.answer("Tu n'as pas encore de chaîne. Utilise /mychannels pour en ajouter une.")
+        return
+    await state.update_data(pending_url=url)
+    await message.answer(
+        "🔗 Dans quelle chaîne / quel groupe publier cette vidéo ?",
+        reply_markup=kb.markup([[kb.btn(f"📢 {c.title[:32]}", f"ch:fl:{c.id}")] for c in channels]),
+    )
+
+
+@router.callback_query(F.data.startswith("ch:fl:"))
+async def cb_fetch_channel(cb: CallbackQuery, session: AsyncSession, state: FSMContext, settings: Settings) -> None:
+    ch = await _owned(session, _id(cb.data), cb.from_user.id)
+    url = (await state.get_data()).get("pending_url")
+    if ch is None or not url:
+        await cb.answer("Session expirée : relance /fetch.", show_alert=True)
+        return
+    await cb.answer()
+    info = FileInfo(file_id="", kind="video", name=filename_from_url(url), url=url)
+    await state.set_data({"channel_id": ch.id})
+    await state.set_state(SendFile.file)
+    await _after_file(cb, state, session, settings, info)
 
 
 @router.message(SendFile.title, TEXT)
-async def send_title(message: Message, state: FSMContext) -> None:
+async def send_title(message: Message, state: FSMContext, session: AsyncSession, settings: Settings) -> None:
     await state.update_data(title=message.text.strip()[:120])
-    await state.set_state(SendFile.season)
-    await message.answer("2/4 — Numéro de <b>saison</b> (ex : <code>1</code>), ou <code>-</code> pour 1.")
+    await _advance(message, state, session, settings)
 
 
 @router.message(SendFile.season, TEXT)
-async def send_season(message: Message, state: FSMContext) -> None:
+async def send_season(message: Message, state: FSMContext, session: AsyncSession, settings: Settings) -> None:
     raw = message.text.strip()
     if raw == "-":
         raw = "1"
@@ -526,39 +715,45 @@ async def send_season(message: Message, state: FSMContext) -> None:
         await message.answer("❌ Envoie un nombre entre 1 et 99.")
         return
     await state.update_data(season=int(raw))
-    await state.set_state(SendFile.episode)
-    await message.answer("3/4 — Numéro d'<b>épisode</b> (ex : <code>1</code>).")
+    await _advance(message, state, session, settings)
 
 
 @router.message(SendFile.episode, TEXT)
-async def send_episode(message: Message, state: FSMContext, session: AsyncSession) -> None:
+async def send_episode(message: Message, state: FSMContext, session: AsyncSession, settings: Settings) -> None:
     raw = message.text.strip()
     if not raw.isdigit() or not 0 < int(raw) < 10_000:
         await message.answer("❌ Envoie un nombre entier positif.")
         return
-    data = await state.get_data()
-    ch = await _owned(session, data.get("channel_id"), message.from_user.id)
     await state.update_data(episode=int(raw))
-    await state.set_state(SendFile.lang)
-    await message.answer("4/4 — <b>Langue</b> de ce fichier :", reply_markup=kb.send_lang_menu(ch.default_lang if ch else None))
+    await _advance(message, state, session, settings)
 
 
 async def _confirmation_text(ch: Channel, data: dict, settings: Settings) -> str:
     info = FileInfo(**data["file"])
     ctx = build_context(tag=ch.tag, title=data["title"], ep=data["episode"], season=data["season"], lang=data.get("lang"))
     label = render_template(ch.name_template or DEFAULT_NAME_TEMPLATE, ctx)
+    ext = ".mp4" if (ch.convert_mp4 and transcode.available()) else info.ext
     lines = [
         "📋 <b>Récapitulatif</b>",
-        f"Chaîne : {esc(ch.title)}",
+        f"Destination : {esc(ch.title)}",
         f"Légende : <b>{esc(label)}</b>",
-        f"Fichier : <code>{esc(safe_filename(label) + info.ext)}</code>",
-        f"Envoi : {'🎬 vidéo' if ch.send_mode == 'video' else '📄 fichier' if ch.send_mode == 'document' else '🎬 vidéo + fichier'} · miniature : {'oui' if ch.thumbnail else 'non'}",
+        f"Fichier : <code>{esc(safe_filename(label) + ext)}</code>",
+        f"Envoi : {'🎬 vidéo' if ch.send_mode == 'video' else '📄 fichier'} · miniature : {'oui' if ch.thumbnail else 'non'}"
+        f" · conversion MP4 : {'oui' if ch.convert_mp4 else 'non'}",
     ]
-    if not can_customize(info, bool(settings.local_bot_api_url)):
-        lines.append("\n⚠️ Fichier > 20 Mo : envoyé tel quel (nom et miniature d'origine), seule la légende est personnalisée.")
-    if ch.send_mode == "video" and info.kind == "document":
-        lines.append("ℹ️ Le mode vidéo fonctionne surtout avec des fichiers MP4.")
-    lines.append("\n⚖️ En confirmant, tu certifies avoir le droit de diffuser ce contenu.")
+    if info.url:
+        host = info.url.split("/")[2] if "//" in info.url else info.url
+        lines.append(f"🔗 Source : <code>{esc(host)}</code>")
+    elif not can_customize(info, bool(settings.local_bot_api_url)):
+        lines.append("\n⚠️ Fichier > 20 Mo : envoyé tel quel (nom, miniature et conversion impossibles), "
+                     "seule la légende est personnalisée.")
+    if ch.send_mode == "video" and info.kind == "document" and not ch.convert_mp4:
+        lines.append("ℹ️ Le mode vidéo fonctionne surtout avec des fichiers MP4 (ou active la conversion MP4).")
+    if info.url:
+        lines.append("\n⚖️ En confirmant, tu certifies que ce contenu est <b>libre de droits</b> ou que tu détiens "
+                     "les droits de le diffuser.")
+    else:
+        lines.append("\n⚖️ En confirmant, tu certifies avoir le droit de diffuser ce contenu.")
     return "\n".join(lines)
 
 
@@ -566,15 +761,15 @@ async def _confirmation_text(ch: Channel, data: dict, settings: Settings) -> str
 async def send_lang(cb: CallbackQuery, state: FSMContext, session: AsyncSession, settings: Settings) -> None:
     await cb.answer()
     code = (cb.data or "").split(":")[-1]
-    await state.update_data(lang=code if code in ("VF", "VOSTFR") else None)
-    await state.set_state(SendFile.confirm)
-    data = await state.get_data()
-    ch = await _owned(session, data.get("channel_id"), cb.from_user.id)
-    if ch is None:
-        await state.clear()
-        await _edit(cb, "❌ Chaîne introuvable.", None)
-        return
-    await _edit(cb, await _confirmation_text(ch, data, settings), kb.send_confirm_menu())
+    await state.update_data(lang=code if code in ("VF", "VOSTFR") else None, lang_done=True)
+    await _advance(cb, state, session, settings)
+
+
+@router.callback_query(SendFile.confirm, F.data == "ch:sedit")
+async def send_edit(cb: CallbackQuery, state: FSMContext, session: AsyncSession, settings: Settings) -> None:
+    await cb.answer()
+    await state.update_data(title=None, season=None, episode=None, lang=None, lang_done=False, batch=False)
+    await _advance(cb, state, session, settings)
 
 
 @router.callback_query(F.data == "ch:scancel")
@@ -591,17 +786,25 @@ async def send_go(cb: CallbackQuery, state: FSMContext, session: AsyncSession, b
     await state.clear()
     ch = await _owned(session, data.get("channel_id"), cb.from_user.id)
     if ch is None or "file" not in data:
-        await _edit(cb, "❌ Session expirée ou chaîne introuvable. Recommence avec /mychannels.", None)
+        await _edit(cb, "❌ Session expirée ou chaîne introuvable. Recommence avec /send.", None)
         return
     await session.commit()  # libère la transaction avant un envoi potentiellement long
-    await _edit(cb, "⏳ Envoi en cours… (les gros fichiers peuvent prendre un moment)", None)
+    wait = "⏳ Envoi en cours… (les gros fichiers peuvent prendre un moment)"
+    if ch.convert_mp4:
+        wait += "\n🔄 Conversion MP4 activée : cela peut être long."
+    await _edit(cb, wait, None)
+    info = FileInfo(**data["file"])
     ctx = build_context(tag=ch.tag, title=data["title"], ep=data["episode"], season=data["season"], lang=data.get("lang"))
     try:
-        sent_items = await send_file(
-            bot, ch, FileInfo(**data["file"]), ctx, local_api=bool(settings.local_bot_api_url)
+        result = await send_file(
+            bot, ch, info, ctx, local_api=bool(settings.local_bot_api_url),
+            convert_timeout=settings.ffmpeg_timeout_minutes * 60, domains=settings.free_content_domains,
         )
+    except SendError as exc:
+        await _edit(cb, f"❌ {esc(str(exc))}", None)
+        return
     except TelegramForbiddenError:
-        await _edit(cb, "❌ Le bot n'a plus le droit de publier dans cette chaîne. Vérifie qu'il en est administrateur.", None)
+        await _edit(cb, "❌ Le bot n'a plus le droit de publier ici. Vérifie ses droits dans la chaîne / le groupe.", None)
         return
     except TelegramAPIError as exc:
         logger.error("Envoi de fichier échoué (chaîne %s) : %s", ch.chat_id, exc)
@@ -612,9 +815,38 @@ async def send_go(cb: CallbackQuery, state: FSMContext, session: AsyncSession, b
         await _edit(cb, "❌ Erreur inattendue pendant l'envoi. Consulte les logs.", None)
         return
     anime = await repo.find_or_create_manual_anime(session, data["title"])
-    for message, filename, customized in sent_items:
-        await repo.add_file_publication(session, anime.id, ch.id, message.message_id, filename)
-    logger.info("Fichier(s) publié(s) : %s -> %s (user %s)", data["title"], ch.chat_id, cb.from_user.id)
-    note = "" if all(item[2] for item in sent_items) else "\nℹ️ Un envoi a été fait sans personnalisation (taille ou espace disque)."
-    await _edit(cb, f"✅ {len(sent_items)} envoi(s) publié(s) dans <b>{esc(ch.title)}</b> : <code>{esc(sent_items[0][1])}</code>{note}",
-                kb.markup([[kb.btn("⬅️ Mes chaînes", "ch:list")]]))
+    await repo.add_file_publication(session, anime.id, ch.id, result.message.message_id, result.filename)
+    logger.info("Fichier publié : %s -> %s (user %s, source=%s, converti=%s)", result.filename, ch.chat_id,
+                cb.from_user.id, "lien " + info.url if info.url else "telegram", result.converted)
+    notes = list(result.notes)
+    if not result.customized:
+        notes.append("Envoyé tel quel (re-téléversement impossible : fichier trop gros pour le mode actuel ou "
+                     "disque plein) : nom, miniature et conversion d'origine.")
+    note = ("\n" + "\n".join("ℹ️ " + esc(n) for n in notes)) if notes else ""
+    next_ep = data["episode"] + 1
+    # Mémorise l'anime pour enchaîner le fichier suivant sans tout ressaisir
+    await state.set_data({"batch": {
+        "channel_id": ch.id, "title": data["title"], "season": data["season"], "lang": data.get("lang"),
+        "lang_done": True, "episode": next_ep,
+    }})
+    await _edit(
+        cb, f"✅ Publié dans <b>{esc(ch.title)}</b> : <code>{esc(result.filename)}</code>{note}",
+        kb.markup([[kb.btn(f"➕ Fichier suivant (EP{next_ep:02d})", f"ch:snext:{ch.id}")],
+                   [kb.btn("⬅️ Mes chaînes", "ch:list")]]),
+    )
+
+
+@router.callback_query(F.data.startswith("ch:snext:"))
+async def cb_next_file(cb: CallbackQuery, session: AsyncSession, state: FSMContext, settings: Settings) -> None:
+    batch = (await state.get_data()).get("batch")
+    ch = await _owned(session, _id(cb.data), cb.from_user.id)
+    if ch is None or not isinstance(batch, dict) or batch.get("channel_id") != ch.id:
+        await cb.answer("Session expirée : relance /send.", show_alert=True)
+        return
+    await cb.answer()
+    await state.set_data({**batch, "batch": True})
+    await state.set_state(SendFile.file)
+    await cb.message.answer(  # type: ignore[union-attr]
+        f"📁 Envoie le fichier suivant : <b>{esc(batch['title'])}</b> S{batch['season']} EP{batch['episode']:02d}\n"
+        "(le numéro d'épisode est repris du nom du fichier s'il y figure). /cancel pour arrêter."
+    )

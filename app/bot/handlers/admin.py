@@ -12,6 +12,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 
 from aiogram import Bot, F, Router
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command
@@ -363,6 +364,8 @@ async def cb_channel_add(cb: CallbackQuery, state: FSMContext) -> None:
 
 @router.message(AddChannel.chat)
 async def channel_add_chat(message: Message, state: FSMContext, session: AsyncSession, bot: Bot, is_super: bool) -> None:
+    if message.text and message.text.startswith("/"):
+        raise SkipHandler  # /cancel, /help… doivent rester utilisables
     ident: int | str | None = None
     origin = message.forward_origin
     if origin is not None and getattr(origin, "chat", None) is not None:
@@ -409,6 +412,7 @@ async def _render_auto(cb: CallbackQuery, session: AsyncSession) -> None:
         f"• Nouveaux épisodes : {'✅' if as_bool(s['publish_episodes']) else '❌'}\n"
         f"• Nouveaux animes : {'✅' if as_bool(s['publish_new_anime']) else '❌'}\n"
         f"• Chaînes des utilisateurs (/mychannels) : {'✅' if as_bool(s['allow_user_channels']) else '❌'}\n"
+        f"• Envoi depuis un lien (/fetch, domaines libres de droits) : {'✅' if as_bool(s['allow_link_download']) else '❌'}\n"
         f"• Mode : {mode}\n\n"
         "Réglages avancés : /settings"
     )
@@ -425,7 +429,7 @@ async def cb_auto(cb: CallbackQuery, session: AsyncSession, state: FSMContext) -
 @router.callback_query(F.data.startswith("adm:tg:"))
 async def cb_auto_toggle(cb: CallbackQuery, session: AsyncSession) -> None:
     key = (cb.data or "").split(":")[-1]
-    if key not in {"auto_publish", "publish_episodes", "publish_new_anime", "allow_user_channels"}:
+    if key not in {"auto_publish", "publish_episodes", "publish_new_anime", "allow_user_channels", "allow_link_download"}:
         await cb.answer()
         return
     new_value = "0" if as_bool(await repo.get_setting(session, key)) else "1"

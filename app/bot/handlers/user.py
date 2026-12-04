@@ -7,6 +7,7 @@ import re
 from aiogram import F, Router
 from aiogram.enums import ChatType
 from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.fsm.context import FSMContext
 from aiogram.types import LinkPreviewOptions, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,16 +31,30 @@ WELCOME = (
     "à chaque nouvel épisode de cet anime.\n"
     "• Appuie sur <b>📚 Informations</b> pour afficher la fiche complète.\n\n"
     "<b>Commandes</b>\n"
-    "/mychannels — gérer mes canaux et groupes (tag, modèle, miniature, formats)\n"
-    "/planning — planning des 7 prochains jours et choix VF/VOSTFR par destination\n"
+    "/search <i>titre</i> — chercher un anime\n"
+    "/latest — dernières publications\n"
     "/mysubs — mes abonnements\n"
     "/notifications — annonces des nouveaux animes (on/off)\n"
+    "/stop — arrêter toutes mes notifications\n"
+    "/status — mon compte\n"
+    "/mychannels — gérer MA chaîne (tag, modèle de nom, miniature, vidéo/fichier)\n"
+    "/send — envoyer un fichier / une vidéo dans ma chaîne (ou mon groupe)\n"
+    "/fetch <i>lien</i> — envoyer une vidéo depuis un lien direct d'un site autorisé (si activé)\n"
+    "/cancel — annuler l'action en cours\n"
     "/help — aide"
+)
+
+ADMIN_HELP = (
+    "\n\n<b>Administrateur</b>\n"
+    "/admin — panneau · /stats — statistiques · /settings — réglages · /set <i>clé valeur</i>"
 )
 
 
 @router.message(CommandStart(deep_link=True))
-async def start_deeplink(message: Message, command: CommandObject, session: AsyncSession, settings: Settings) -> None:
+async def start_deeplink(
+    message: Message, command: CommandObject, session: AsyncSession, settings: Settings, state: FSMContext
+) -> None:
+    await state.clear()
     match = re.fullmatch(r"(sub|info)_(\d+)", (command.args or "").strip())
     if not match:
         await message.answer(WELCOME)
@@ -65,13 +80,70 @@ async def start_deeplink(message: Message, command: CommandObject, session: Asyn
 
 
 @router.message(CommandStart())
-async def start(message: Message) -> None:
+async def start(message: Message, state: FSMContext) -> None:
+    await state.clear()
     await message.answer(WELCOME)
 
 
 @router.message(Command("help"))
-async def help_cmd(message: Message) -> None:
-    await message.answer(WELCOME)
+async def help_cmd(message: Message, session: AsyncSession, settings: Settings, state: FSMContext) -> None:
+    await state.clear()
+    text = WELCOME
+    if await repo.is_admin(session, message.from_user.id, settings.super_admin_ids):
+        text += ADMIN_HELP
+    await message.answer(text)
+
+
+@router.message(Command("search"))
+async def search(message: Message, command: CommandObject, session: AsyncSession, state: FSMContext) -> None:
+    await state.clear()
+    query = (command.args or "").strip()
+    if len(query) < 2:
+        await message.answer("Usage : <code>/search Frieren</code>")
+        return
+    animes = await repo.search_animes(session, query[:100])
+    if not animes:
+        await message.answer(
+            f"😕 Aucun anime « {esc(query[:100])} » dans ma base.\n"
+            "Les animes y sont ajoutés automatiquement dès qu'un épisode ou une nouveauté est détecté."
+        )
+        return
+    await message.answer("🔎 <b>Résultats</b> — appuie pour ouvrir la fiche :", reply_markup=kb.anime_list_keyboard(animes))
+
+
+@router.message(Command("latest"))
+async def latest(message: Message, session: AsyncSession, state: FSMContext) -> None:
+    await state.clear()
+    animes = await repo.latest_animes(session, 10)
+    if not animes:
+        await message.answer("Aucune publication pour le moment.")
+        return
+    await message.answer("🆕 <b>Dernières publications</b> :", reply_markup=kb.anime_list_keyboard(animes))
+
+
+@router.message(Command("status"))
+async def status(message: Message, session: AsyncSession, state: FSMContext) -> None:
+    await state.clear()
+    user = await repo.get_user_by_tg(session, message.from_user.id)
+    if user is None:
+        return
+    subs = await repo.count_subscriptions(session, user.id)
+    chans = await repo.count_user_channels(session, message.from_user.id)
+    await message.answer(
+        "👤 <b>Mon compte</b>\n"
+        f"• Abonnements par anime : <b>{subs}</b>\n"
+        f"• Annonces des nouveaux animes : {'activées ✅' if user.notifications_enabled else 'désactivées ❌'}\n"
+        f"• Mes chaînes : <b>{chans}</b>"
+    )
+
+
+@router.message(Command("stop"))
+async def stop(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer(
+        "🔕 Arrêter <b>toutes</b> tes notifications ? (annonces des nouveaux animes et abonnements par anime)",
+        reply_markup=kb.stop_confirm_keyboard(),
+    )
 
 
 @router.message(Command("notifications"))
