@@ -252,11 +252,11 @@ puis dans `.env` : `LOCAL_BOT_API_URL=http://127.0.0.1:8081` (le bot doit pouvoi
 Logs : `logs/bot.log` (rotation automatique).
 
 
-## Surveillance Nyaa — Tsundere-Raws
+## Surveillance Nyaa — Tsundere-Raws et Erai-Raws
 
-Le bot surveille le flux RSS public de Nyaa pour les fiches dont le titre contient `Tsundere-Raws`. Les nouvelles fiches sont envoyées en notification privée aux identifiants de `ADMIN_IDS`. Au premier lancement, le suivi mémorise les éléments déjà présents sans envoyer une rafale de notifications.
+Le bot interroge les flux RSS publics de Nyaa pour les fiches Tsundere-Raws et Erai-Raws. Les nouvelles fiches sont enregistrées avec leur source, leur titre, leur date de publication et une langue reconnue dans le titre (`VF`, `VOSTFR` ou `UNKNOWN`). Les administrateurs reçoivent une notification privée. Au premier lancement, les fiches déjà présentes sont mémorisées sans notification en rafale.
 
-**Limite importante :** ce module ne télécharge aucun torrent, magnet link ou fichier vidéo. Il sert uniquement à repérer les fiches et à afficher leur titre, date et lien vers la page Nyaa. Vérifie les droits avant toute utilisation d'un contenu.
+**Limite importante :** ce module ne télécharge aucun torrent, magnet link ou fichier vidéo. Il sert uniquement à repérer les fiches et à afficher leurs métadonnées.
 
 ## Préparer une vidéo locale autorisée
 
@@ -269,3 +269,15 @@ python scripts/prepare_media.py "episode.mkv" --subtitle "episode.fr.srt" --outp
 ```
 
 Utilise uniquement des fichiers que tu possèdes ou que tu es autorisé à redistribuer. L'envoi Telegram des fichiers reste géré par le module de publication de fichiers existant.
+
+
+## Planning hebdomadaire et sources Nyaa
+
+- La commande `/planning` affiche les horaires de diffusion annoncés pour les 7 prochains jours (AniList), dans le fuseau `Africa/Brazzaville` par défaut. Le planning est rafraîchi toutes les 6 heures.
+- L'utilisateur choisit une destination qu'il possède, puis active séparément `VF` et/ou `VOSTFR` pour chaque anime. Les préférences sont stockées par destination dans `channel_anime_preferences`. Les publications automatiques sur les destinations personnelles sont limitées aux anime sélectionnés et à une fiche Nyaa dont le titre/épisode/langue correspondent. Les nouvelles annonces globales restent réservées aux destinations administrateur.
+- Pour les vidéos fournies par le propriétaire et autorisées à la redistribution, le mode de destination peut être `Vidéo`, `Fichier` ou `Les deux` ; le dernier envoie deux messages Telegram distincts.
+- Le bot surveille les flux RSS Nyaa des groupes `Tsundere-Raws` et `Erai-Raws`. Il enregistre les fiches, l'heure d'apparition et une langue détectée à partir du titre (`VF`, `VOSTFR` ou `UNKNOWN`). Une langue non explicitement indiquée reste `UNKNOWN` : elle n'est pas devinée.
+- Les heures du planning sont les heures officielles de diffusion publiées par AniList ; elles ne garantissent pas l'heure de disponibilité d'une release VF/VOSTFR. Les RSS Nyaa servent à repérer les fiches et à classer les métadonnées.
+- Aucun torrent, magnet ou épisode n'est téléchargé par ces modules. Le traitement MP4 et les envois de médias doivent utiliser des fichiers dont l'utilisateur possède les droits de distribution.
+
+Après mise à jour du code, redémarre le service Render. `Base.metadata.create_all` crée la nouvelle table de préférences ; les migrations idempotentes ajoutent `source` et `language` à `nyaa_releases`.
