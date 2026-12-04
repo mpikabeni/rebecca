@@ -13,6 +13,7 @@ Bot Telegram (Python 3.10+, Aiogram 3, PostgreSQL, APScheduler) qui détecte les
 - **Chaînes personnalisées par utilisateur** (`/mychannels`) : tag, modèle de nom (`[@AnimeGalleryFR] Nom EP01 S1 VF`), miniature, envoi en vidéo ou en fichier, langue par défaut, genres.
 - **Accès sur approbation** : un nouvel utilisateur doit demander l'accès, l'admin reçoit une notification avec ✅ Accepter / ❌ Refuser / 🚫 Bloquer.
 - Panneau admin (`/admin`) : APIs, canaux, auto-publication, catégories, horaires, statistiques, modifier/supprimer une publication, ajout manuel d'un anime, gestion des admins.
+- **Envoi de fichiers** avec détection automatique du nom, enchaînement, conversion MP4 (FFmpeg), destinations chaîne ou groupe, et lien direct limité aux sites libres de droits.
 - Journalisation fichier + console (token masqué), erreurs API gérées (retry, backoff, 429, bascule entre sources).
 
 ## Architecture
@@ -40,12 +41,20 @@ anime_auto_publisher/
 3. Facultatif : `/setdescription`, `/setuserpic`, `/setcommands` avec :
    ```
    start - Démarrer
-   mychannels - Gérer ma chaîne
+   search - Chercher un anime
+   latest - Dernières publications
    mysubs - Mes abonnements
    notifications - Annonces des nouveaux animes
+   stop - Arrêter toutes mes notifications
+   status - Mon compte
+   mychannels - Gérer ma chaîne
+   send - Envoyer un fichier dans ma chaîne
+   fetch - Envoyer une vidéo depuis un lien autorisé
+   cancel - Annuler l'action en cours
    help - Aide
    admin - Panneau administrateur
    ```
+   (Le bot publie lui-même ce menu au démarrage ; les commandes admin ne sont visibles que par les admins.)
 4. Ton **ID Telegram numérique** : écris à **@userinfobot** → à mettre dans `ADMIN_IDS`.
 5. **Canal** : crée-le, puis *Administrateurs → Ajouter un administrateur* → ton bot, avec le droit **Publier des messages**.
 
@@ -155,6 +164,21 @@ puis `sudo systemctl enable --now anime-bot`.
 
 Les nouveautés sont vérifiées toutes les `POLL_INTERVAL_MINUTES` minutes (15 par défaut).
 
+### Commandes utilisateur
+
+| Commande | Rôle |
+|---|---|
+| `/start`, `/help` | accueil / aide |
+| `/search <titre>` | chercher un anime dans la base, ouvrir sa fiche et s'abonner |
+| `/latest` | derniers animes publiés |
+| `/mysubs` | gérer mes abonnements |
+| `/notifications` | annonces de nouveaux animes on/off |
+| `/stop` | arrêter toutes mes notifications (confirmation) |
+| `/status` | résumé de mon compte |
+| `/mychannels`, `/send` | gérer ma chaîne (ou mon groupe) / y envoyer un fichier |
+| `/fetch <lien>` | envoyer une vidéo depuis un lien direct d'un site autorisé (si activé) |
+| `/cancel` | annuler une saisie en cours |
+
 ## 7. Accès au bot sur approbation
 
 Par défaut, **personne ne peut utiliser le bot sans l'accord d'un administrateur** (les administrateurs de `ADMIN_IDS` et de la table `admins` ont toujours accès).
@@ -228,6 +252,26 @@ puis dans `.env` : `LOCAL_BOT_API_URL=http://127.0.0.1:8081` (le bot doit pouvoi
 
 > ⚠️ Cette partie n'a pas pu être testée de bout en bout dans l'environnement où le projet a été écrit (pas de Docker ni de Telegram). Commence par `check`, puis un fichier de test de ~50 Mo.
 
+### Envoi simplifié : détection, enchaînement, groupes
+
+- **Détection automatique** : à la réception d'un fichier (ou d'un lien), le bot lit son nom (`[Groupe] Titre - 05 VOSTFR [1080p].mkv`, `Titre.S01E05.mkv`, `Titre EP05`…) et pré-remplit titre, saison, épisode et langue. Rien n'est inventé : si l'épisode n'est pas reconnu, le bot pose les questions. Le bouton **✏️ Modifier** du récapitulatif permet de corriger.
+- **Plusieurs fichiers d'affilée** : après un envoi, **➕ Fichier suivant (EP02)** garde l'anime, la saison et la langue ; il suffit d'envoyer le fichier suivant.
+- **Groupes** : une chaîne **ou un groupe / supergroupe** peut être destination (`/mychannels` → ajouter). Pour un groupe, le bot doit en être membre autorisé à écrire, et toi administrateur.
+
+### Conversion MP4 (FFmpeg)
+
+Bouton **Conversion MP4** dans le menu de chaque chaîne. Les fichiers (MKV, AVI…) sont convertis en MP4 H.264/AAC avant publication : simple remux sans perte si le contenu est déjà H.264/AAC, sinon ré-encodage (sous-titres texte intégrés si présents). Si la chaîne n'a pas de miniature, une image est prise dans la vidéo. Une seule conversion à la fois ; durée maximale `FFMPEG_TIMEOUT_MINUTES`.
+- Docker : FFmpeg est installé par le `Dockerfile`. Sans Docker : `apt install ffmpeg` (ou équivalent).
+- Limite Telegram : avec l'API officielle, 50 Mo maximum en envoi ; au-delà, utilise le serveur Bot API local (jusqu'à 2 Go).
+
+### Envoi depuis un lien (`/fetch`) — contenus libres de droits uniquement
+
+Désactivé par défaut : un admin l'active dans `/admin → ⚙️ Auto-publication → Envoi depuis un lien`.
+- **Liens directs https uniquement**, vers un fichier vidéo, **sur les domaines listés dans `FREE_CONTENT_DOMAINS`** (par défaut archive.org, films ouverts Blender, Wikimedia). Tu peux la restreindre ou y ajouter **ton propre serveur**.
+- **Les liens torrent / magnet ne sont pas pris en charge** : la licence d'un contenu torrent ne peut pas être vérifiée.
+- Protections : https obligatoire, pas d'adresse IP ni de réseau local, redirections revérifiées, taille et durée limitées.
+- Usage : `/fetch https://…/video.mp4` (ou colle le lien quand le bot attend un fichier), choisis la chaîne ; titre, saison, épisode et langue sont détectés ou demandés. L'utilisateur certifie que le contenu est libre de droits ou qu'il en détient les droits.
+
 ## 9. Règles importantes et limites
 
 - **Sources de diffusion** : le bouton ▶️ n'apparaît que si un lien d'une **plateforme officielle** est connu (liste dans `app/constants.py`, extensible via `EXTRA_OFFICIAL_DOMAINS`). Aucun lien pirate n'est jamais proposé.
@@ -252,11 +296,11 @@ puis dans `.env` : `LOCAL_BOT_API_URL=http://127.0.0.1:8081` (le bot doit pouvoi
 Logs : `logs/bot.log` (rotation automatique).
 
 
-## Surveillance Nyaa — Tsundere-Raws et Erai-Raws
+## Surveillance Nyaa — Tsundere-Raws
 
-Le bot interroge les flux RSS publics de Nyaa pour les fiches Tsundere-Raws et Erai-Raws. Les nouvelles fiches sont enregistrées avec leur source, leur titre, leur date de publication et une langue reconnue dans le titre (`VF`, `VOSTFR` ou `UNKNOWN`). Les administrateurs reçoivent une notification privée. Au premier lancement, les fiches déjà présentes sont mémorisées sans notification en rafale.
+Le bot surveille le flux RSS public de Nyaa pour les fiches dont le titre contient `Tsundere-Raws`. Les nouvelles fiches sont envoyées en notification privée aux identifiants de `ADMIN_IDS`. Au premier lancement, le suivi mémorise les éléments déjà présents sans envoyer une rafale de notifications.
 
-**Limite importante :** ce module ne télécharge aucun torrent, magnet link ou fichier vidéo. Il sert uniquement à repérer les fiches et à afficher leurs métadonnées.
+**Limite importante :** ce module ne télécharge aucun torrent, magnet link ou fichier vidéo. Il sert uniquement à repérer les fiches et à afficher leur titre, date et lien vers la page Nyaa. Vérifie les droits avant toute utilisation d'un contenu.
 
 ## Préparer une vidéo locale autorisée
 
@@ -269,15 +313,3 @@ python scripts/prepare_media.py "episode.mkv" --subtitle "episode.fr.srt" --outp
 ```
 
 Utilise uniquement des fichiers que tu possèdes ou que tu es autorisé à redistribuer. L'envoi Telegram des fichiers reste géré par le module de publication de fichiers existant.
-
-
-## Planning hebdomadaire et sources Nyaa
-
-- La commande `/planning` affiche les horaires de diffusion annoncés pour les 7 prochains jours (AniList), dans le fuseau `Africa/Brazzaville` par défaut. Le planning est rafraîchi toutes les 6 heures.
-- L'utilisateur choisit une destination qu'il possède, puis active séparément `VF` et/ou `VOSTFR` pour chaque anime. Les préférences sont stockées par destination dans `channel_anime_preferences`. Les publications automatiques sur les destinations personnelles sont limitées aux anime sélectionnés et à une fiche Nyaa dont le titre/épisode/langue correspondent. Les nouvelles annonces globales restent réservées aux destinations administrateur.
-- Pour les vidéos fournies par le propriétaire et autorisées à la redistribution, le mode de destination peut être `Vidéo`, `Fichier` ou `Les deux` ; le dernier envoie deux messages Telegram distincts.
-- Le bot surveille les flux RSS Nyaa des groupes `Tsundere-Raws` et `Erai-Raws`. Il enregistre les fiches, l'heure d'apparition et une langue détectée à partir du titre (`VF`, `VOSTFR` ou `UNKNOWN`). Une langue non explicitement indiquée reste `UNKNOWN` : elle n'est pas devinée.
-- Les heures du planning sont les heures officielles de diffusion publiées par AniList ; elles ne garantissent pas l'heure de disponibilité d'une release VF/VOSTFR. Les RSS Nyaa servent à repérer les fiches et à classer les métadonnées.
-- Aucun torrent, magnet ou épisode n'est téléchargé par ces modules. Le traitement MP4 et les envois de médias doivent utiliser des fichiers dont l'utilisateur possède les droits de distribution.
-
-Après mise à jour du code, redémarre le service Render. `Base.metadata.create_all` crée la nouvelle table de préférences ; les migrations idempotentes ajoutent `source` et `language` à `nyaa_releases`.
