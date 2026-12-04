@@ -13,7 +13,7 @@ from aiogram.exceptions import TelegramUnauthorizedError
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import ErrorEvent
 
-from app.bot.handlers import access, admin, callbacks, channels, user
+from app.bot.handlers import access, admin, callbacks, channels, planning, user
 from app.bot.middlewares import AccessMiddleware, DbSessionMiddleware, UserTrackingMiddleware
 from app.config import ConfigError, load_settings
 from app.database import repositories as repo
@@ -73,6 +73,7 @@ async def main() -> None:
     dp.include_router(access.admin_router)
     dp.include_router(admin.router)
     dp.include_router(channels.router)
+    dp.include_router(planning.router)
     dp.include_router(callbacks.router)
     dp.include_router(user.router)
 

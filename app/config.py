@@ -77,7 +77,7 @@ def load_settings() -> Settings:
     if not admin_ids:
         raise ConfigError("ADMIN_IDS est vide : renseigne au moins ton ID Telegram numérique.")
 
-    timezone = os.getenv("TIMEZONE", "Europe/Paris").strip() or "Europe/Paris"
+    timezone = os.getenv("TIMEZONE", "Africa/Brazzaville").strip() or "Europe/Paris"
     try:
         ZoneInfo(timezone)
     except ZoneInfoNotFoundError as exc:
