@@ -50,6 +50,14 @@ def info_keyboard(anime: Any, subscribed: bool, with_info_button: bool = False) 
     return markup(rows)
 
 
+def anime_list_keyboard(animes: Sequence[Any]) -> InlineKeyboardMarkup:
+    return markup([[btn(f"🎬 {a.title[:44]}", f"info:{a.id}")] for a in animes])
+
+
+def stop_confirm_keyboard() -> InlineKeyboardMarkup:
+    return markup([[btn("✅ Oui, tout arrêter", "stop:yes"), btn("↩️ Annuler", "stop:no")]])
+
+
 def notifications_keyboard(enabled: bool) -> InlineKeyboardMarkup:
     label = "🔕 Désactiver les annonces de nouveaux animes" if enabled else "🔔 Activer les annonces de nouveaux animes"
     return markup([[btn(label, "notif:toggle")]])
@@ -148,6 +156,7 @@ def auto_menu(settings: dict[str, str]) -> InlineKeyboardMarkup:
         [btn(f"{onoff('publish_episodes')} Nouveaux épisodes", "adm:tg:publish_episodes")],
         [btn(f"{onoff('publish_new_anime')} Nouveaux animes", "adm:tg:publish_new_anime")],
         [btn(f"{onoff('allow_user_channels')} Chaînes des utilisateurs", "adm:tg:allow_user_channels")],
+        [btn(f"{onoff('allow_link_download')} Envoi depuis un lien (sites autorisés)", "adm:tg:allow_link_download")],
         [btn(f"Mode : {mode} (changer)", "adm:mode")],
         [btn("⏰ Horaires", "adm:hours")],
         [btn("🏠 Menu admin", "adm:home")],
@@ -235,7 +244,7 @@ def search_results_menu(results: Sequence[Any]) -> InlineKeyboardMarkup:
 # ----------------------------------------------------------------------------
 def user_channels_menu(channels: Sequence[Any]) -> InlineKeyboardMarkup:
     rows = [[btn(f"{'✅' if c.active else '⏸'} {c.title[:32]}", f"ch:open:{c.id}")] for c in channels]
-    rows.append([btn("➕ Ajouter un canal / groupe", "ch:add")])
+    rows.append([btn("➕ Ajouter une chaîne", "ch:add")])
     return markup(rows)
 
 
@@ -248,14 +257,13 @@ def user_channel_menu(ch: Any) -> InlineKeyboardMarkup:
         [btn("🏷 Tag", f"ch:tag:{ch.id}"), btn("✏️ Modèle de nom", f"ch:tpl:{ch.id}")],
         [btn("🖼 Miniature", f"ch:thumb:{ch.id}")]
         + ([btn("🗑 Retirer la miniature", f"ch:thumbdel:{ch.id}")] if ch.thumbnail else []),
+        [btn(f"{'✅' if ch.convert_mp4 else '❌'} Conversion MP4", f"ch:cv:{ch.id}")],
         [btn(mark(ch.send_mode == "video", "🎬 Vidéo"), f"ch:mode:{ch.id}:video"),
-         btn(mark(ch.send_mode == "document", "📄 Fichier"), f"ch:mode:{ch.id}:document"),
-         btn(mark(ch.send_mode == "both", "🎬+📄 Les deux"), f"ch:mode:{ch.id}:both")],
+         btn(mark(ch.send_mode == "document", "📄 Fichier"), f"ch:mode:{ch.id}:document")],
         [btn(mark(ch.default_lang == "VF", "VF"), f"ch:lang:{ch.id}:VF"),
          btn(mark(ch.default_lang == "VOSTFR", "VOSTFR"), f"ch:lang:{ch.id}:VOSTFR"),
          btn(mark(ch.default_lang is None, "Auto"), f"ch:lang:{ch.id}:none")],
         [btn("🏷 Catégories", f"ch:gen:{ch.id}"), btn("👁 Aperçu", f"ch:prev:{ch.id}")],
-        [btn("📅 Planning hebdomadaire", "pl:list")],
         [btn("↩️ Modèle par défaut", f"ch:tplreset:{ch.id}")],
         [btn("⏸ Mettre en pause" if ch.active else "▶️ Réactiver", f"ch:tog:{ch.id}"),
          btn("🗑 Retirer la chaîne", f"ch:del:{ch.id}")],
@@ -282,7 +290,8 @@ def send_lang_menu(default: str | None) -> InlineKeyboardMarkup:
 
 
 def send_confirm_menu() -> InlineKeyboardMarkup:
-    return markup([[btn("✅ Je confirme et j'envoie", "ch:sgo")], [btn("↩️ Annuler", "ch:scancel")]])
+    return markup([[btn("✅ Je confirme et j'envoie", "ch:sgo")],
+                   [btn("✏️ Modifier", "ch:sedit"), btn("↩️ Annuler", "ch:scancel")]])
 
 
 # ----------------------------------------------------------------------------
@@ -327,30 +336,3 @@ def access_list_menu(users: Sequence[Any], status: str, page: int, total: int, p
         rows.append(nav)
     rows.append([btn("⬅️ Accès", "adm:acc")])
     return markup(rows)
-
-
-# ----------------------------------------------------------------------------
-# Planning hebdomadaire utilisateur
-# ----------------------------------------------------------------------------
-def planning_channels_menu(channels: Sequence[Any]) -> InlineKeyboardMarkup:
-    rows = [[btn(f"📢 {c.title[:30]}", f"pl:channel:{c.id}")] for c in channels]
-    rows.append([btn("➕ Ajouter une destination", "ch:add")])
-    return markup(rows)
-
-def planning_schedule_menu(episodes: Sequence[Any], selected: set[tuple[int, str]], channel_id: int) -> InlineKeyboardMarkup:
-    rows: list[list[InlineKeyboardButton]] = []
-    seen: set[int] = set()
-    for ep in episodes:
-        if ep.anime_id in seen:
-            continue
-        seen.add(ep.anime_id)
-        rows.append([btn(f"🎬 {ep.anime.title[:34]}", f"pl:anime:{ep.anime_id}")])
-        rows.append([
-            btn(("✅ " if (ep.anime_id, "VF") in selected else "") + "VF", f"pl:toggle:{channel_id}:{ep.anime_id}:VF"),
-            btn(("✅ " if (ep.anime_id, "VOSTFR") in selected else "") + "VOSTFR", f"pl:toggle:{channel_id}:{ep.anime_id}:VOSTFR"),
-        ])
-    rows.append([btn("⬅️ Mes destinations", "pl:list")])
-    return markup(rows)
-
-def planning_back_menu() -> InlineKeyboardMarkup:
-    return markup([[btn("⬅️ Mes destinations", "pl:list")]])
