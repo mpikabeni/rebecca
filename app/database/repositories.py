@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants import DEFAULT_SETTINGS
 from app.database.models import (
-    Admin, Anime, ApiSource, Channel, ChannelAnimePreference, Episode, Publication, Setting, Subscription, User,
+    Admin, Anime, ApiSource, Channel, Episode, Publication, Setting, Subscription, User,
 )
 from app.services.schemas import AnimeData
 
@@ -181,6 +181,42 @@ async def toggle_subscription(session: AsyncSession, user_id: int, anime_id: int
 async def list_subscriptions(session: AsyncSession, user_id: int) -> list[Subscription]:
     stmt = select(Subscription).where(Subscription.user_id == user_id).order_by(Subscription.created_at.desc())
     return list((await session.execute(stmt)).scalars().all())
+
+
+async def count_subscriptions(session: AsyncSession, user_id: int) -> int:
+    stmt = select(func.count(Subscription.id)).where(Subscription.user_id == user_id)
+    return (await session.execute(stmt)).scalar_one()
+
+
+async def unsubscribe_all(session: AsyncSession, user_id: int) -> int:
+    result = await session.execute(delete(Subscription).where(Subscription.user_id == user_id))
+    return result.rowcount or 0
+
+
+async def search_animes(session: AsyncSession, text: str, limit: int = 8) -> list[Anime]:
+    """Recherche par titre (romaji ou anglais) dans la base locale, les plus populaires d'abord."""
+    pattern = "%" + text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    stmt = (
+        select(Anime)
+        .where(Anime.title.ilike(pattern, escape="\\") | Anime.title_english.ilike(pattern, escape="\\"))
+        .order_by(Anime.popularity.desc(), Anime.id.desc()).limit(limit)
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def latest_animes(session: AsyncSession, limit: int = 10) -> list[Anime]:
+    """Animes des dernières publications (un seul résultat par anime)."""
+    last = func.max(Publication.published_at)
+    ids = (
+        await session.execute(
+            select(Publication.anime_id).where(Publication.status == "sent")
+            .group_by(Publication.anime_id).order_by(last.desc()).limit(limit)
+        )
+    ).scalars().all()
+    if not ids:
+        return []
+    found = {a.id: a for a in (await session.execute(select(Anime).where(Anime.id.in_(ids)))).scalars().all()}
+    return [found[i] for i in ids if i in found]
 
 
 async def subscribers_of_anime(session: AsyncSession, anime_id: int, approved_only: bool = False) -> list[User]:
@@ -536,33 +572,3 @@ async def get_stats(session: AsyncSession, since_24h: datetime, since_7d: dateti
         ),
         "by_kind": {kind: count for kind, count in by_kind_rows},
     }
-
-
-# ----------------------------------------------------------------------------
-# Préférences de planning par destination
-# ----------------------------------------------------------------------------
-async def list_channel_preferences(session: AsyncSession, channel_id: int) -> set[tuple[int, str]]:
-    rows = (await session.execute(
-        select(ChannelAnimePreference.anime_id, ChannelAnimePreference.language).where(
-            ChannelAnimePreference.channel_id == channel_id, ChannelAnimePreference.enabled.is_(True)
-        )
-    )).all()
-    return {(int(row[0]), str(row[1])) for row in rows}
-
-
-async def toggle_channel_preference(
-    session: AsyncSession, channel_id: int, anime_id: int, language: str
-) -> bool:
-    """Bascule un choix VF/VOSTFR ; retourne son nouvel état."""
-    row = (await session.execute(select(ChannelAnimePreference).where(
-        ChannelAnimePreference.channel_id == channel_id,
-        ChannelAnimePreference.anime_id == anime_id,
-        ChannelAnimePreference.language == language,
-    ))).scalar_one_or_none()
-    if row is None:
-        session.add(ChannelAnimePreference(
-            channel_id=channel_id, anime_id=anime_id, language=language, enabled=True
-        ))
-        return True
-    row.enabled = not row.enabled
-    return row.enabled

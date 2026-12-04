@@ -15,6 +15,7 @@ _MIGRATIONS = (
     "ALTER TABLE channels ADD COLUMN IF NOT EXISTS send_mode VARCHAR(12) NOT NULL DEFAULT 'video'",
     "ALTER TABLE channels ADD COLUMN IF NOT EXISTS thumbnail BYTEA",
     "ALTER TABLE channels ADD COLUMN IF NOT EXISTS default_lang VARCHAR(8)",
+    "ALTER TABLE channels ADD COLUMN IF NOT EXISTS convert_mp4 BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE publications ADD COLUMN IF NOT EXISTS label VARCHAR(255)",
     "CREATE INDEX IF NOT EXISTS ix_channels_owner_id ON channels (owner_id)",
     # Utilisateurs déjà présents avant la mise en place de l'approbation : conservés (approved) ; les nouveaux démarrent à « none »
@@ -22,10 +23,6 @@ _MIGRATIONS = (
     "ALTER TABLE users ALTER COLUMN access_status SET DEFAULT 'none'",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS access_updated_at TIMESTAMPTZ",
     "CREATE INDEX IF NOT EXISTS ix_users_access_status ON users (access_status)",
-    "ALTER TABLE nyaa_releases ADD COLUMN IF NOT EXISTS source VARCHAR(32) NOT NULL DEFAULT 'unknown'",
-    "ALTER TABLE nyaa_releases ADD COLUMN IF NOT EXISTS language VARCHAR(12) NOT NULL DEFAULT 'UNKNOWN'",
-    "CREATE INDEX IF NOT EXISTS ix_nyaa_releases_source ON nyaa_releases (source)",
-    "CREATE INDEX IF NOT EXISTS ix_nyaa_releases_language ON nyaa_releases (language)",
 )
 
 
