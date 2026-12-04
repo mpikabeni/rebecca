@@ -60,8 +60,8 @@ def can_customize(info: FileInfo, local_api: bool) -> bool:
 
 async def send_file(
     bot: Bot, channel: Channel, info: FileInfo, ctx: dict[str, str], *, local_api: bool = False
-) -> tuple[Message, str, bool]:
-    """Envoie le fichier dans la chaîne. Retourne (message, nom_final, personnalisation_complète?)."""
+) -> list[tuple[Message, str, bool]]:
+    """Envoie en vidéo, document ou les deux ; retourne les messages publiés."""
     label = render_template(channel.name_template or DEFAULT_NAME_TEMPLATE, ctx)
     filename = (safe_filename(label) or "fichier") + info.ext
     caption = f"<b>{html.escape(label)}</b>"
@@ -88,21 +88,28 @@ async def send_file(
                 logger.warning("Fichier trop gros pour être re-téléversé, envoi tel quel : %s", exc)
                 customized, media = False, info.file_id
 
-        for _attempt in range(3):
-            thumb = BufferedInputFile(channel.thumbnail, filename="thumbnail.jpg") if (customized and channel.thumbnail) else None
-            try:
-                if channel.send_mode == "video":
-                    message = await bot.send_video(
-                        channel.chat_id, media, caption=caption, thumbnail=thumb, supports_streaming=True,
-                        duration=info.duration, width=info.width, height=info.height,
-                    )
-                else:
-                    message = await bot.send_document(channel.chat_id, media, caption=caption, thumbnail=thumb)
-                return message, filename, customized
-            except TelegramRetryAfter as exc:
-                logger.warning("Limite Telegram, pause de %ss", exc.retry_after)
-                await asyncio.sleep(exc.retry_after + 1)
-        raise RuntimeError("Envoi abandonné : limite de débit Telegram.")
+        modes = ("video", "document") if channel.send_mode == "both" else (channel.send_mode,)
+        sent: list[tuple[Message, str, bool]] = []
+        for mode in modes:
+            for _attempt in range(3):
+                thumb = BufferedInputFile(channel.thumbnail, filename="thumbnail.jpg") if (customized and channel.thumbnail) else None
+                current_media = FSInputFile(tmp_path, filename=filename) if tmp_path else media
+                try:
+                    if mode == "video":
+                        message = await bot.send_video(
+                            channel.chat_id, current_media, caption=caption, thumbnail=thumb, supports_streaming=True,
+                            duration=info.duration, width=info.width, height=info.height,
+                        )
+                    else:
+                        message = await bot.send_document(channel.chat_id, current_media, caption=caption, thumbnail=thumb)
+                    sent.append((message, filename, customized))
+                    break
+                except TelegramRetryAfter as exc:
+                    logger.warning("Limite Telegram, pause de %ss", exc.retry_after)
+                    await asyncio.sleep(exc.retry_after + 1)
+            else:
+                raise RuntimeError("Envoi abandonné : limite de débit Telegram.")
+        return sent
     finally:
         if tmp_path and os.path.exists(tmp_path):
             os.remove(tmp_path)

@@ -55,6 +55,17 @@ class MetadataAggregator:
             logger.warning("Aucune source AniList active : détection des épisodes impossible.")
         return []
 
+    async def fetch_schedule(self, since: datetime, until: datetime, min_popularity: int = 0) -> list[EpisodeData]:
+        """Récupère les horaires officiels de diffusion connus pour une fenêtre future."""
+        for client in self.anilist:
+            try:
+                return await client.airing_episodes(since, until, min_popularity, max_pages=8)
+            except ApiError as exc:
+                logger.error("AniList (%s) indisponible pour le planning : %s", client.base_url, exc)
+        if not self.anilist:
+            logger.warning("Aucune source AniList active : planning officiel indisponible.")
+        return []
+
     async def fetch_new_animes(self, days: int, min_popularity: int) -> list[AnimeData]:
         today = datetime.now(timezone.utc).date()
         for client in self.anilist:
