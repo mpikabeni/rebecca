@@ -97,7 +97,7 @@ class Channel(Base):
     owner_id: Mapped[int | None] = mapped_column(BigInteger, index=True)  # None = chaîne des admins
     tag: Mapped[str | None] = mapped_column(String(64))  # ex : @AnimeGalleryFR
     name_template: Mapped[str | None] = mapped_column(Text)  # ex : [{tag}] {title} EP{ep2} S{season} {lang}
-    send_mode: Mapped[str] = mapped_column(String(12), default="video", server_default="video")  # video | document
+    send_mode: Mapped[str] = mapped_column(String(12), default="video", server_default="video")  # video | document | both
     thumbnail: Mapped[bytes | None] = mapped_column(LargeBinary)  # JPEG ≤ 200 Ko, ≤ 320 px
     default_lang: Mapped[str | None] = mapped_column(String(8))  # VF | VOSTFR | None
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -178,3 +178,18 @@ class NyaaRelease(Base):
     description: Mapped[str | None] = mapped_column(Text)
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    source: Mapped[str] = mapped_column(String(32), default="unknown", index=True)
+    language: Mapped[str] = mapped_column(String(12), default="UNKNOWN", index=True)  # VF | VOSTFR | UNKNOWN
+
+
+class ChannelAnimePreference(Base):
+    """Choix par destination : anime et langue à inclure dans le planning."""
+    __tablename__ = "channel_anime_preferences"
+    __table_args__ = (UniqueConstraint("channel_id", "anime_id", "language", name="uq_channel_anime_language"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    channel_id: Mapped[int] = mapped_column(ForeignKey("channels.id", ondelete="CASCADE"), index=True)
+    anime_id: Mapped[int] = mapped_column(ForeignKey("animes.id", ondelete="CASCADE"), index=True)
+    language: Mapped[str] = mapped_column(String(12))  # VF | VOSTFR
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

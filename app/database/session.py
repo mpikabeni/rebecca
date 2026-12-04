@@ -22,6 +22,10 @@ _MIGRATIONS = (
     "ALTER TABLE users ALTER COLUMN access_status SET DEFAULT 'none'",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS access_updated_at TIMESTAMPTZ",
     "CREATE INDEX IF NOT EXISTS ix_users_access_status ON users (access_status)",
+    "ALTER TABLE nyaa_releases ADD COLUMN IF NOT EXISTS source VARCHAR(32) NOT NULL DEFAULT 'unknown'",
+    "ALTER TABLE nyaa_releases ADD COLUMN IF NOT EXISTS language VARCHAR(12) NOT NULL DEFAULT 'UNKNOWN'",
+    "CREATE INDEX IF NOT EXISTS ix_nyaa_releases_source ON nyaa_releases (source)",
+    "CREATE INDEX IF NOT EXISTS ix_nyaa_releases_language ON nyaa_releases (language)",
 )
 
 

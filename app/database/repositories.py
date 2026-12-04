@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants import DEFAULT_SETTINGS
 from app.database.models import (
-    Admin, Anime, ApiSource, Channel, Episode, Publication, Setting, Subscription, User,
+    Admin, Anime, ApiSource, Channel, ChannelAnimePreference, Episode, Publication, Setting, Subscription, User,
 )
 from app.services.schemas import AnimeData
 
@@ -536,3 +536,33 @@ async def get_stats(session: AsyncSession, since_24h: datetime, since_7d: dateti
         ),
         "by_kind": {kind: count for kind, count in by_kind_rows},
     }
+
+
+# ----------------------------------------------------------------------------
+# Préférences de planning par destination
+# ----------------------------------------------------------------------------
+async def list_channel_preferences(session: AsyncSession, channel_id: int) -> set[tuple[int, str]]:
+    rows = (await session.execute(
+        select(ChannelAnimePreference.anime_id, ChannelAnimePreference.language).where(
+            ChannelAnimePreference.channel_id == channel_id, ChannelAnimePreference.enabled.is_(True)
+        )
+    )).all()
+    return {(int(row[0]), str(row[1])) for row in rows}
+
+
+async def toggle_channel_preference(
+    session: AsyncSession, channel_id: int, anime_id: int, language: str
+) -> bool:
+    """Bascule un choix VF/VOSTFR ; retourne son nouvel état."""
+    row = (await session.execute(select(ChannelAnimePreference).where(
+        ChannelAnimePreference.channel_id == channel_id,
+        ChannelAnimePreference.anime_id == anime_id,
+        ChannelAnimePreference.language == language,
+    ))).scalar_one_or_none()
+    if row is None:
+        session.add(ChannelAnimePreference(
+            channel_id=channel_id, anime_id=anime_id, language=language, enabled=True
+        ))
+        return True
+    row.enabled = not row.enabled
+    return row.enabled
