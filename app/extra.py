@@ -15,7 +15,7 @@ from app.utils import DAYS, allowed_url, parse_release, parse_slot
 
 TZ = ZoneInfo("Africa/Brazzaville")
 
-@admin.message(Form.edit, F.text)
+@admin.message(Form.edit, F.text, ~F.text.startswith("/"))
 async def edit(m: Message, state: FSMContext):
     try:
         name, season, lang = [x.strip() for x in m.text.split("|")]
@@ -27,7 +27,7 @@ async def edit(m: Message, state: FSMContext):
         return await m.answer("Format invalide ou doublon. /cancel pour sortir.")
     await state.clear(); await m.answer("Modifié. /admin")
 
-@admin.message(Form.plan, F.text)
+@admin.message(Form.plan, F.text, ~F.text.startswith("/"))
 async def plan(m: Message, state: FSMContext):
     try:
         day, hour, episode = parse_slot(m.text)
@@ -128,3 +128,11 @@ async def watch(bot: Bot):
         except Exception:
             logging.exception("Surveillance RSS")
         await asyncio.sleep(900)
+
+@public.message(Command("admin", "rss"), F.chat.type == "private")
+async def denied(m: Message):
+    await m.answer(f"Réservé à l'administrateur. Votre identifiant : {m.from_user.id} (variable ADMIN_IDS).")
+
+@public.message(F.text.startswith("/"), F.chat.type == "private")
+async def unknown(m: Message):
+    await m.answer("Commande inconnue. /help")
