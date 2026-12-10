@@ -1,32 +1,23 @@
 services:
-  db:
-    image: postgres:16-alpine
+  api:  # serveur Bot API local : fichiers jusqu'à 2000 Mo
+    image: aiogram/telegram-bot-api:latest
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${DB_NAME:-anime_bot}
-      POSTGRES_USER: ${DB_USER:-anime_user}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD manquant dans .env}
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH}
+      TELEGRAM_LOCAL: "1"
     volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-anime_user} -d ${DB_NAME:-anime_bot}"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
+      - api-data:/var/lib/telegram-bot-api
   bot:
     build: .
     restart: unless-stopped
     env_file: .env
     environment:
-      DB_HOST: db
-      DB_PORT: "5432"
-      DATABASE_URL: ""
-    depends_on:
-      db:
-        condition: service_healthy
+      TELEGRAM_API_URL: http://api:8081
+      MAX_MB: "2000"
     volumes:
-      - ./logs:/app/logs
-
+      - api-data:/var/lib/telegram-bot-api
+    depends_on:
+      - api
 volumes:
-  pgdata:
+  api-data:

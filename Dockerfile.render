@@ -1,0 +1,10 @@
+# Bot + serveur Bot API local dans un seul conteneur (Render)
+FROM aiogram/telegram-bot-api:latest
+USER root
+RUN apk add --no-cache python3 py3-pip ffmpeg && python3 -m venv /venv
+WORKDIR /app
+COPY requirements.txt .
+RUN /venv/bin/pip install --no-cache-dir -r requirements.txt
+COPY app app
+COPY run.py start.sh ./
+ENTRYPOINT ["sh", "/app/start.sh"]
